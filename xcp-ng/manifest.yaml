@@ -13,5 +13,5 @@ connectors:
   - type: importer
     executable: xcp-ng-importer
     validator: ./instance/schema.json
-    protocols: [xcp-ng+instance]
+    protocols: [xcp-ng-instance]
     class: compute

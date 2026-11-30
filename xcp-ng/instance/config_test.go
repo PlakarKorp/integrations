@@ -9,7 +9,7 @@ import (
 const vmUUID = "0d3c2a5e-7b1f-4c8e-9a2d-6f5b4e3c2a1b"
 
 func TestParseLocation(t *testing.T) {
-	got, err := instance.ParseLocation("xcp-ng+instance://" + vmUUID)
+	got, err := instance.ParseLocation("xcp-ng-instance://" + vmUUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,9 +24,9 @@ func TestParseLocationRejectsInvalid(t *testing.T) {
 		location string
 	}{
 		{"empty", ""},
-		{"no vm uuid", "xcp-ng+instance://"},
-		{"non-uuid host", "xcp-ng+instance://my-vm"},
-		{"vm uuid in path", "xcp-ng+instance:///" + vmUUID},
+		{"no vm uuid", "xcp-ng-instance://"},
+		{"non-uuid host", "xcp-ng-instance://my-vm"},
+		{"vm uuid in path", "xcp-ng-instance:///" + vmUUID},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

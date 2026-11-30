@@ -13,7 +13,7 @@ import (
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // ParseLocation returns the UUID of the VM to back up from a location of the
-// form xcp-ng+instance://<vm-uuid>.
+// form xcp-ng-instance://<vm-uuid>.
 func ParseLocation(location string) (string, error) {
 	loc, err := url.Parse(location)
 	if err != nil {

@@ -60,7 +60,7 @@ func (f *fakeXAPI) called() []string {
 
 func (f *fakeXAPI) params(password string) map[string]string {
 	return map[string]string{
-		"location":      "xcp-ng+instance://" + vmUUID,
+		"location":      "xcp-ng-instance://" + vmUUID,
 		"xapi_url":      f.URL,
 		"xapi_username": "root",
 		"xapi_password": password,
@@ -72,7 +72,7 @@ func TestNewImporterLogsInAndCloseLogsOut(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeXAPI(t)
 
-	imp, err := instance.NewImporter(ctx, &integration.Options{}, "xcp-ng+instance", f.params("secret"))
+	imp, err := instance.NewImporter(ctx, &integration.Options{}, "xcp-ng-instance", f.params("secret"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestNewImporterLogsInAndCloseLogsOut(t *testing.T) {
 
 func TestNewImporterRejectsBadCredentials(t *testing.T) {
 	f := newFakeXAPI(t)
-	if _, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng+instance", f.params("wrong")); err == nil {
+	if _, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng-instance", f.params("wrong")); err == nil {
 		t.Fatal("expected an error")
 	}
 }

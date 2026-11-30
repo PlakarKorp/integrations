@@ -7,8 +7,8 @@
   "properties": {
     "location": {
       "type": "string",
-      "pattern": "^xcp-ng\\+instance://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-      "description": "VM to back up, as xcp-ng+instance://<vm-uuid>"
+      "pattern": "^xcp-ng-instance://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "VM to back up, as xcp-ng-instance://<vm-uuid>"
     },
     "xapi_url": {
       "type": "string",

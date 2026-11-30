@@ -11,7 +11,7 @@ import (
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
 )
 
-const protocolName = "xcp-ng+instance"
+const protocolName = "xcp-ng-instance"
 
 type Importer struct {
 	rpc      *xapi.Client
