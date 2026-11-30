@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sync"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
@@ -20,9 +19,8 @@ type Importer struct {
 	api      *xenapi.Client
 	serverID string
 
-	// snapshot is taken by Import and destroyed by Close: with FLAG_STREAM,
-	// plakar may still be reading the disks after Import returns.
-	mu       sync.Mutex
+	// snapshot is taken by Import and destroyed by Close, which runs
+	// however Import ended.
 	snapshot xenapi.VMRef
 }
 
@@ -69,9 +67,7 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 	if err != nil {
 		return nil, err
 	}
-	imp.mu.Lock()
 	imp.snapshot = snap
-	imp.mu.Unlock()
 
 	return nil, errors.New("disk export not implemented")
 }
@@ -87,10 +83,8 @@ func (imp *Importer) Close(ctx context.Context) error {
 	// A cancelled backup must still clean up its snapshot.
 	ctx = context.WithoutCancel(ctx)
 
-	imp.mu.Lock()
 	snap := imp.snapshot
 	imp.snapshot = ""
-	imp.mu.Unlock()
 
 	if !snap.IsNull() {
 		if err := destroySnapshot(ctx, imp.api, snap); err != nil {
