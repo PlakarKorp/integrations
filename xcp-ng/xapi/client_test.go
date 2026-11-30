@@ -100,7 +100,7 @@ func loginThen(sessions []string, handle handler) handler {
 
 func newClient(t *testing.T, srv *server) *xapi.Client {
 	t.Helper()
-	c, err := xapi.New(xapi.Config{URL: srv.URL, InsecureSkipVerify: true})
+	c, err := xapi.New(xapi.Config{URL: srv.URL, User: "root", Password: "hunter2", InsecureSkipVerify: true})
 	require.NoError(t, err)
 	return c
 }
@@ -108,7 +108,7 @@ func newClient(t *testing.T, srv *server) *xapi.Client {
 func loggedIn(t *testing.T, srv *server) *xapi.Client {
 	t.Helper()
 	c := newClient(t, srv)
-	require.NoError(t, c.Login(context.Background(), "root", "hunter2"))
+	require.NoError(t, c.Login(context.Background()))
 	return c
 }
 
@@ -132,10 +132,13 @@ func TestLoginFailureIsTyped(t *testing.T) {
 		return nil, []string{xapi.CodeSessionAuthenticationFailed, "root", "Authentication failure"}
 	})
 
-	err := newClient(t, srv).Login(context.Background(), "root", "wrong")
+	c, err := xapi.New(xapi.Config{URL: srv.URL, User: "root", Password: "wrong", InsecureSkipVerify: true})
+	require.NoError(t, err)
+
+	err = c.Login(context.Background())
 
 	require.True(t, xapi.IsCode(err, xapi.CodeSessionAuthenticationFailed), err)
-	require.Empty(t, newClient(t, srv).Session())
+	require.Empty(t, c.Session())
 	require.NotContains(t, err.Error(), "wrong")
 }
 
@@ -199,10 +202,10 @@ func TestErrorWithoutDescriptionUsesMessage(t *testing.T) {
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"},"id":1}`))
 	}))
 	defer srv.Close()
-	c, err := xapi.New(xapi.Config{URL: srv.URL, InsecureSkipVerify: true})
+	c, err := xapi.New(xapi.Config{URL: srv.URL, User: "root", Password: "hunter2", InsecureSkipVerify: true})
 	require.NoError(t, err)
 
-	err = c.Login(context.Background(), "root", "hunter2")
+	err = c.Login(context.Background())
 
 	require.True(t, xapi.IsCode(err, "Method not found"), err)
 }
@@ -311,10 +314,10 @@ func TestNonOKStatusIsAnError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	c, err := xapi.New(xapi.Config{URL: srv.URL, InsecureSkipVerify: true})
+	c, err := xapi.New(xapi.Config{URL: srv.URL, User: "root", Password: "hunter2", InsecureSkipVerify: true})
 	require.NoError(t, err)
 
-	err = c.Login(context.Background(), "root", "hunter2")
+	err = c.Login(context.Background())
 
 	require.ErrorContains(t, err, "HTTP 500")
 	_, ok := errors.AsType[*xapi.Error](err)
@@ -325,10 +328,10 @@ func TestCapsResponseSize(t *testing.T) {
 	srv := newServer(t, func(rpcRequest) (any, []string) {
 		return strings.Repeat("a", 2048), nil
 	})
-	c, err := xapi.New(xapi.Config{URL: srv.URL, InsecureSkipVerify: true, MaxResponseSize: 1024})
+	c, err := xapi.New(xapi.Config{URL: srv.URL, User: "root", Password: "hunter2", InsecureSkipVerify: true, MaxResponseSize: 1024})
 	require.NoError(t, err)
 
-	err = c.Login(context.Background(), "root", "hunter2")
+	err = c.Login(context.Background())
 
 	_, ok := errors.AsType[*http.MaxBytesError](err)
 	require.True(t, ok, err)
@@ -336,10 +339,10 @@ func TestCapsResponseSize(t *testing.T) {
 
 func TestVerifiesTLSByDefault(t *testing.T) {
 	srv := newServer(t, loginThen([]string{"OpaqueRef:s1"}, nil))
-	c, err := xapi.New(xapi.Config{URL: srv.URL})
+	c, err := xapi.New(xapi.Config{URL: srv.URL, User: "root", Password: "hunter2"})
 	require.NoError(t, err)
 
-	err = c.Login(context.Background(), "root", "hunter2")
+	err = c.Login(context.Background())
 
 	require.Error(t, err)
 	require.Empty(t, srv.calls("session.login_with_password"))

@@ -22,7 +22,11 @@ import (
 
 type Config struct {
 	// URL is the pool master base URL, e.g. https://xcp-master.example.com.
-	URL                string
+	URL string
+	// User and Password are kept for the client's lifetime so Call can open
+	// a new session when XAPI drops the current one.
+	User               string
+	Password           string
 	InsecureSkipVerify bool
 	// AllowHTTP permits an http:// URL, which sends credentials in cleartext.
 	AllowHTTP bool
@@ -49,11 +53,12 @@ type Client struct {
 	maxResponseSize int64
 	nextID          atomic.Uint64
 
-	mu       sync.Mutex
-	base     *url.URL // scheme://host of the pool master
-	session  string
 	user     string
 	password string
+
+	mu      sync.Mutex
+	base    *url.URL // scheme://host of the pool master
+	session string
 }
 
 func New(cfg Config) (*Client, error) {
@@ -93,17 +98,17 @@ func New(cfg Config) (*Client, error) {
 			Timeout:   timeout,
 		},
 		maxResponseSize: maxResponseSize,
+		user:            cfg.User,
+		password:        cfg.Password,
 	}, nil
 }
 
-// Login opens a session with session.login_with_password. The credentials
-// are kept so Call can open a new session when XAPI drops this one. When the
+// Login opens a session with session.login_with_password. When the
 // configured host is not the pool master, the client switches to the master
 // and logs in there.
-func (c *Client) Login(ctx context.Context, user, password string) error {
+func (c *Client) Login(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.user, c.password = user, password
 	return c.login(ctx)
 }
 
