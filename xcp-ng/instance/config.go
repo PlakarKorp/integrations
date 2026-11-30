@@ -3,46 +3,57 @@ package instance
 import (
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strconv"
 
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
 )
 
-type Config struct {
-	XAPI xapi.Config
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// ParseLocation returns the UUID of the VM to back up from a location of the
+// form xcp-ng+instance://<vm-uuid>.
+func ParseLocation(location string) (string, error) {
+	loc, err := url.Parse(location)
+	if err != nil {
+		return "", fmt.Errorf("invalid location: %w", err)
+	}
+	if !uuidRe.MatchString(loc.Host) {
+		return "", fmt.Errorf("location must be %s://<vm-uuid>, got %q", protocolName, location)
+	}
+	return loc.Host, nil
 }
 
-// ParseConfig validates and parses a Config
-func ParseConfig(params map[string]string) (*Config, error) {
+// ParseConfig returns the XAPI connection settings from the importer params.
+func ParseConfig(params map[string]string) (xapi.Config, error) {
 	if params["xapi_url"] == "" {
-		return nil, errors.New("xapi_url is required")
+		return xapi.Config{}, errors.New("xapi_url is required")
 	}
 	if params["xapi_username"] == "" {
-		return nil, errors.New("xapi_username is required")
+		return xapi.Config{}, errors.New("xapi_username is required")
 	}
 	if params["xapi_password"] == "" {
-		return nil, errors.New("xapi_password is required")
+		return xapi.Config{}, errors.New("xapi_password is required")
 	}
 	skipVerify, err := boolParam(params, "tls_insecure_no_verify")
 	if err != nil {
-		return nil, err
+		return xapi.Config{}, err
 	}
 	allowHTTP, err := boolParam(params, "insecure")
 	if err != nil {
-		return nil, err
+		return xapi.Config{}, err
 	}
 	if allowHTTP && skipVerify {
-		return nil, errors.New("tls_insecure_no_verify is meaningless with insecure=true (no TLS to verify)")
+		return xapi.Config{}, errors.New("tls_insecure_no_verify is meaningless with insecure=true (no TLS to verify)")
 	}
 
-	return &Config{
-		XAPI: xapi.Config{
-			URL:                params["xapi_url"],
-			User:               params["xapi_username"],
-			Password:           params["xapi_password"],
-			InsecureSkipVerify: skipVerify,
-			AllowHTTP:          allowHTTP,
-		},
+	return xapi.Config{
+		URL:                params["xapi_url"],
+		User:               params["xapi_username"],
+		Password:           params["xapi_password"],
+		InsecureSkipVerify: skipVerify,
+		AllowHTTP:          allowHTTP,
 	}, nil
 }
 

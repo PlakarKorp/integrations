@@ -26,11 +26,15 @@ func init() {
 }
 
 func NewImporter(ctx context.Context, opts *integration.Options, name string, config map[string]string) (integration.Importer, error) {
+	vmUUID, err := ParseLocation(config["location"])
+	if err != nil {
+		return nil, err
+	}
 	cfg, err := ParseConfig(config)
 	if err != nil {
 		return nil, err
 	}
-	rpc, err := xapi.New(cfg.XAPI)
+	rpc, err := xapi.New(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +46,7 @@ func NewImporter(ctx context.Context, opts *integration.Options, name string, co
 	return &Importer{
 		rpc:      rpc,
 		api:      xenapi.New(rpc),
-		serverID: opts.Hostname,
+		serverID: vmUUID,
 	}, nil
 }
 

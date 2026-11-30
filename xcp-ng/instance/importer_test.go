@@ -60,6 +60,7 @@ func (f *fakeXAPI) called() []string {
 
 func (f *fakeXAPI) params(password string) map[string]string {
 	return map[string]string{
+		"location":      "xcp-ng+instance://" + vmUUID,
 		"xapi_url":      f.URL,
 		"xapi_username": "root",
 		"xapi_password": password,
@@ -71,12 +72,12 @@ func TestNewImporterLogsInAndCloseLogsOut(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeXAPI(t)
 
-	imp, err := instance.NewImporter(ctx, &integration.Options{Hostname: "backup-host"}, "xcp-ng+instance", f.params("secret"))
+	imp, err := instance.NewImporter(ctx, &integration.Options{}, "xcp-ng+instance", f.params("secret"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if imp.Origin() != "backup-host" {
-		t.Errorf("Origin() = %q, want %q", imp.Origin(), "backup-host")
+	if imp.Origin() != vmUUID {
+		t.Errorf("Origin() = %q, want %q", imp.Origin(), vmUUID)
 	}
 	if err := imp.Close(ctx); err != nil {
 		t.Fatal(err)

@@ -6,6 +6,37 @@ import (
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/instance"
 )
 
+const vmUUID = "0d3c2a5e-7b1f-4c8e-9a2d-6f5b4e3c2a1b"
+
+func TestParseLocation(t *testing.T) {
+	got, err := instance.ParseLocation("xcp-ng+instance://" + vmUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != vmUUID {
+		t.Errorf("got %q, want %q", got, vmUUID)
+	}
+}
+
+func TestParseLocationRejectsInvalid(t *testing.T) {
+	tests := []struct {
+		name     string
+		location string
+	}{
+		{"empty", ""},
+		{"no vm uuid", "xcp-ng+instance://"},
+		{"non-uuid host", "xcp-ng+instance://my-vm"},
+		{"vm uuid in path", "xcp-ng+instance:///" + vmUUID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := instance.ParseLocation(tt.location); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}
+
 func validParams() map[string]string {
 	return map[string]string{
 		"xapi_url":      "https://xcp.example.com",
@@ -19,11 +50,11 @@ func TestParseConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.XAPI.URL != "https://xcp.example.com" || cfg.XAPI.User != "root" || cfg.XAPI.Password != "secret" {
-		t.Errorf("got %+v", cfg.XAPI)
+	if cfg.URL != "https://xcp.example.com" || cfg.User != "root" || cfg.Password != "secret" {
+		t.Errorf("got %+v", cfg)
 	}
-	if cfg.XAPI.InsecureSkipVerify || cfg.XAPI.AllowHTTP {
-		t.Errorf("insecure options must default to false, got %+v", cfg.XAPI)
+	if cfg.InsecureSkipVerify || cfg.AllowHTTP {
+		t.Errorf("insecure options must default to false, got %+v", cfg)
 	}
 }
 
@@ -45,8 +76,8 @@ func TestParseConfigInsecureOptions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.XAPI.InsecureSkipVerify != tt.wantSkipVerify || cfg.XAPI.AllowHTTP != tt.wantAllowHTTP {
-				t.Errorf("got %+v", cfg.XAPI)
+			if cfg.InsecureSkipVerify != tt.wantSkipVerify || cfg.AllowHTTP != tt.wantAllowHTTP {
+				t.Errorf("got %+v", cfg)
 			}
 		})
 	}
