@@ -14,6 +14,7 @@ func TestVBDGetRecord(t *testing.T) {
   "VM": "OpaqueRef:vm-1",
   "VDI": "OpaqueRef:vdi-1",
   "type": "Disk",
+  "userdevice": "1",
   "unknown_field": "ignored"
 }`}
 
@@ -26,4 +27,5 @@ func TestVBDGetRecord(t *testing.T) {
 	require.Equal(t, xenapi.VMRef("OpaqueRef:vm-1"), vbd.VM)
 	require.Equal(t, xenapi.VDIRef("OpaqueRef:vdi-1"), vbd.VDI)
 	require.Equal(t, xenapi.VBDTypeDisk, vbd.Type)
+	require.Equal(t, "1", vbd.Userdevice)
 }

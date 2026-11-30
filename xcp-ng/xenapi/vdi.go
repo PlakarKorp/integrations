@@ -1,6 +1,10 @@
 package xenapi
 
-import "context"
+import (
+	"context"
+
+	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
+)
 
 type VDIService struct {
 	objects[VDIRecord]
@@ -12,4 +16,7 @@ func (s VDIService) Destroy(ctx context.Context, vdi VDIRef) error {
 }
 
 // VDIRecord holds the VDI.get_record fields we use.
-type VDIRecord struct{}
+type VDIRecord struct {
+	UUID        string     `json:"uuid"`
+	VirtualSize xapi.Int64 `json:"virtual_size"`
+}

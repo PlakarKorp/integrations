@@ -17,4 +17,7 @@ type VBDRecord struct {
 	VM   VMRef  `json:"VM"`
 	VDI  VDIRef `json:"VDI"`
 	Type string `json:"type"`
+
+	// Userdevice is the device slot the disk is plugged into ("0", "1", ...)
+	Userdevice string `json:"userdevice"`
 }

@@ -3,6 +3,7 @@ package instance_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -26,18 +27,33 @@ type call struct {
 type handler func(params []any) (result any, errDesc []string)
 
 // fakeXAPI accepts root/secret, answers methods from handlers and records
-// every call. Methods without a handler return "".
+// every call. Methods without a handler return "". GET /export_raw_vdi is
+// recorded as "export_raw_vdi" and answered by export.
 type fakeXAPI struct {
 	*httptest.Server
 	mu       sync.Mutex
 	calls    []call
 	handlers map[string]handler
+	export   func(w http.ResponseWriter, vdiUUID string)
 }
 
 func newFakeXAPI(t *testing.T) *fakeXAPI {
 	t.Helper()
 	f := &fakeXAPI{handlers: map[string]handler{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/export_raw_vdi" {
+			q := r.URL.Query()
+			if q.Get("session_id") != "OpaqueRef:session" || q.Get("format") != "raw" {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			f.record(call{method: "export_raw_vdi", params: []any{q.Get("vdi")}})
+			f.mu.Lock()
+			export := f.export
+			f.mu.Unlock()
+			export(w, q.Get("vdi"))
+			return
+		}
 		var req struct {
 			Method string `json:"method"`
 			Params []any  `json:"params"`
@@ -97,6 +113,12 @@ func (f *fakeXAPI) handle(method string, h handler) {
 	f.handlers[method] = h
 }
 
+func (f *fakeXAPI) exports(export func(w http.ResponseWriter, vdiUUID string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.export = export
+}
+
 func (f *fakeXAPI) returns(method string, result any) {
 	f.handle(method, func([]any) (any, []string) { return result, nil })
 }
@@ -134,8 +156,11 @@ func (f *fakeXAPI) params(password string) map[string]string {
 	}
 }
 
-// snapshottableVM sets up a VM whose snapshot has a disk, a CD and an
-// empty CD drive.
+// diskContents is what the snapshot's disk holds.
+const diskContents = "raw disk contents"
+
+// snapshottableVM sets up a VM whose snapshot has a disk in slot 0, a CD and
+// an empty CD drive.
 func snapshottableVM(f *fakeXAPI) {
 	f.returns("VM.get_by_uuid", "OpaqueRef:vm")
 	f.handle("VM.get_record", func(params []any) (any, []string) {
@@ -156,12 +181,20 @@ func snapshottableVM(f *fakeXAPI) {
 	f.handle("VBD.get_record", func(params []any) (any, []string) {
 		switch params[0] {
 		case "OpaqueRef:vbd-disk":
-			return map[string]any{"type": "Disk", "VDI": "OpaqueRef:vdi-disk"}, nil
+			return map[string]any{"type": "Disk", "VDI": "OpaqueRef:vdi-disk", "userdevice": "0"}, nil
 		case "OpaqueRef:vbd-cd":
-			return map[string]any{"type": "CD", "VDI": "OpaqueRef:vdi-iso"}, nil
+			return map[string]any{"type": "CD", "VDI": "OpaqueRef:vdi-iso", "userdevice": "3"}, nil
 		default:
-			return map[string]any{"type": "CD", "VDI": "OpaqueRef:NULL"}, nil
+			return map[string]any{"type": "CD", "VDI": "OpaqueRef:NULL", "userdevice": "4"}, nil
 		}
+	})
+	f.returns("VDI.get_record", map[string]any{"uuid": "vdi-disk-uuid", "virtual_size": len(diskContents)})
+	f.exports(func(w http.ResponseWriter, vdiUUID string) {
+		if vdiUUID != "vdi-disk-uuid" {
+			http.NotFound(w, nil)
+			return
+		}
+		_, _ = io.WriteString(w, diskContents)
 	})
 }
 
@@ -172,12 +205,34 @@ func newImporter(t *testing.T, f *fakeXAPI) integration.Importer {
 	return imp
 }
 
-// runImport runs Import until it stops. Import is not complete yet, so its
-// error is returned for the caller to judge.
-func runImport(imp integration.Importer) error {
-	records := make(chan *integration.Record, 16)
+// runImport runs Import and reads every record to the end, as kloset does.
+// It returns the contents of the records by path.
+func runImport(imp integration.Importer) (map[string]string, error) {
+	return runImportWith(imp, func(r *integration.Record) (string, error) {
+		data, err := io.ReadAll(r.Reader)
+		return string(data), err
+	})
+}
+
+// runImportWith runs Import and hands every record to consume, then closes
+// it. Errors from consume are not returned: kloset records them against the
+// file and goes on.
+func runImportWith(imp integration.Importer, consume func(*integration.Record) (string, error)) (map[string]string, error) {
+	records := make(chan *integration.Record)
+	got := map[string]string{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for r := range records {
+			if data, err := consume(r); err == nil {
+				got[r.Pathname] = data
+			}
+			_ = r.Close()
+		}
+	}()
 	_, err := imp.Import(context.Background(), records, nil)
-	return err
+	<-done
+	return got, err
 }
 
 func TestNewImporterLogsInAndCloseLogsOut(t *testing.T) {
@@ -203,7 +258,7 @@ func TestImportSnapshotsAndCloseDestroysSnapshot(t *testing.T) {
 	snapshottableVM(f)
 	imp := newImporter(t, f)
 
-	_ = runImport(imp)
+	_, _ = runImport(imp)
 	require.NoError(t, imp.Close(context.Background()))
 
 	assert.Equal(t, [][]any{{vmUUID}}, f.paramsOf("VM.get_by_uuid"))
@@ -233,7 +288,8 @@ func TestImportRefusesVMThatCannotBeSnapshotted(t *testing.T) {
 			f.returns("VM.get_record", record)
 			imp := newImporter(t, f)
 
-			require.Error(t, runImport(imp))
+			_, err := runImport(imp)
+			require.Error(t, err)
 			require.NoError(t, imp.Close(context.Background()))
 
 			assert.Empty(t, f.paramsOf("VM.snapshot"))
@@ -247,7 +303,7 @@ func TestImportFailsOnUnknownVM(t *testing.T) {
 	f.handle("VM.get_by_uuid", func([]any) (any, []string) { return nil, []string{"UUID_INVALID", "VM", vmUUID} })
 	imp := newImporter(t, f)
 
-	err := runImport(imp)
+	_, err := runImport(imp)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "UUID_INVALID")
 	assert.Empty(t, f.paramsOf("VM.snapshot"))
@@ -270,7 +326,7 @@ func TestCloseRetriesDestroy(t *testing.T) {
 	})
 	imp := newImporter(t, f)
 
-	_ = runImport(imp)
+	_, _ = runImport(imp)
 	require.NoError(t, imp.Close(context.Background()))
 
 	assert.Len(t, f.paramsOf("VDI.destroy"), 3)
@@ -286,7 +342,7 @@ func TestCloseKeepsSnapshotWhenDiskCannotBeDestroyed(t *testing.T) {
 	})
 	imp := newImporter(t, f)
 
-	_ = runImport(imp)
+	_, _ = runImport(imp)
 	// A snapshot we could not remove does not fail the backup.
 	require.NoError(t, imp.Close(context.Background()))
 
@@ -306,7 +362,7 @@ func TestCloseIgnoresFailingVMDestroy(t *testing.T) {
 	})
 	imp := newImporter(t, f)
 
-	_ = runImport(imp)
+	_, _ = runImport(imp)
 	require.NoError(t, imp.Close(context.Background()))
 
 	assert.Equal(t, [][]any{{"OpaqueRef:vdi-disk"}}, f.paramsOf("VDI.destroy"))
@@ -317,7 +373,7 @@ func TestCloseDestroysSnapshotWithCancelledContext(t *testing.T) {
 	f := newFakeXAPI(t)
 	snapshottableVM(f)
 	imp := newImporter(t, f)
-	_ = runImport(imp)
+	_, _ = runImport(imp)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -333,7 +389,7 @@ func TestCloseRefusesToDestroyWhatIsNotASnapshot(t *testing.T) {
 	f.returns("VM.snapshot", "OpaqueRef:vm")
 	imp := newImporter(t, f)
 
-	_ = runImport(imp)
+	_, _ = runImport(imp)
 	require.NoError(t, imp.Close(context.Background()))
 
 	assert.Empty(t, f.paramsOf("VM.destroy"))
