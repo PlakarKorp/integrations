@@ -4,18 +4,16 @@ import (
 	"testing"
 
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/instance"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const vmUUID = "0d3c2a5e-7b1f-4c8e-9a2d-6f5b4e3c2a1b"
 
 func TestParseLocation(t *testing.T) {
 	got, err := instance.ParseLocation("xcp-ng-instance://" + vmUUID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != vmUUID {
-		t.Errorf("got %q, want %q", got, vmUUID)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, vmUUID, got)
 }
 
 func TestParseLocationRejectsInvalid(t *testing.T) {
@@ -30,9 +28,8 @@ func TestParseLocationRejectsInvalid(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := instance.ParseLocation(tt.location); err == nil {
-				t.Fatal("expected an error")
-			}
+			_, err := instance.ParseLocation(tt.location)
+			assert.Error(t, err)
 		})
 	}
 }
@@ -47,15 +44,12 @@ func validParams() map[string]string {
 
 func TestParseConfig(t *testing.T) {
 	cfg, err := instance.ParseConfig(validParams())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.URL != "https://xcp.example.com" || cfg.User != "root" || cfg.Password != "secret" {
-		t.Errorf("got %+v", cfg)
-	}
-	if cfg.InsecureSkipVerify || cfg.AllowHTTP {
-		t.Errorf("insecure options must default to false, got %+v", cfg)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "https://xcp.example.com", cfg.URL)
+	assert.Equal(t, "root", cfg.User)
+	assert.Equal(t, "secret", cfg.Password)
+	assert.False(t, cfg.InsecureSkipVerify, "insecure options must default to false")
+	assert.False(t, cfg.AllowHTTP, "insecure options must default to false")
 }
 
 func TestParseConfigInsecureOptions(t *testing.T) {
@@ -73,12 +67,9 @@ func TestParseConfigInsecureOptions(t *testing.T) {
 			params := validParams()
 			params[tt.key] = "true"
 			cfg, err := instance.ParseConfig(params)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.InsecureSkipVerify != tt.wantSkipVerify || cfg.AllowHTTP != tt.wantAllowHTTP {
-				t.Errorf("got %+v", cfg)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantSkipVerify, cfg.InsecureSkipVerify)
+			assert.Equal(t, tt.wantAllowHTTP, cfg.AllowHTTP)
 		})
 	}
 }
@@ -102,9 +93,8 @@ func TestParseConfigRejectsInvalid(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			params := validParams()
 			tt.edit(params)
-			if _, err := instance.ParseConfig(params); err == nil {
-				t.Fatal("expected an error")
-			}
+			_, err := instance.ParseConfig(params)
+			assert.Error(t, err)
 		})
 	}
 }

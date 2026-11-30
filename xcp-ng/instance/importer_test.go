@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"sync"
 	"testing"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/instance"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeXAPI accepts root/secret and records the methods it was called with.
@@ -73,26 +74,15 @@ func TestNewImporterLogsInAndCloseLogsOut(t *testing.T) {
 	f := newFakeXAPI(t)
 
 	imp, err := instance.NewImporter(ctx, &integration.Options{}, "xcp-ng-instance", f.params("secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if imp.Origin() != vmUUID {
-		t.Errorf("Origin() = %q, want %q", imp.Origin(), vmUUID)
-	}
-	if err := imp.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, vmUUID, imp.Origin())
+	require.NoError(t, imp.Close(ctx))
 
-	got := f.called()
-	want := []string{"session.login_with_password", "session.logout"}
-	if !slices.Equal(got, want) {
-		t.Errorf("calls = %v, want %v", got, want)
-	}
+	assert.Equal(t, []string{"session.login_with_password", "session.logout"}, f.called())
 }
 
 func TestNewImporterRejectsBadCredentials(t *testing.T) {
 	f := newFakeXAPI(t)
-	if _, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng-instance", f.params("wrong")); err == nil {
-		t.Fatal("expected an error")
-	}
+	_, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng-instance", f.params("wrong"))
+	assert.Error(t, err)
 }
