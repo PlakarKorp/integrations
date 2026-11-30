@@ -22,9 +22,7 @@ import (
 
 type Config struct {
 	// URL is the pool master base URL, e.g. https://xcp-master.example.com.
-	URL string
-	// User and Password are kept for the client's lifetime so Call can open
-	// a new session when XAPI drops the current one.
+	URL                string
 	User               string
 	Password           string
 	InsecureSkipVerify bool
