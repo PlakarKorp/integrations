@@ -14,13 +14,13 @@ func (r Ref[R]) IsNull() bool {
 type (
 	VMRef           = Ref[VMRecord]
 	VBDRef          = Ref[VBDRecord]
+	VDIRef          = Ref[VDIRecord]
 	VIFRef          = Ref[VIFRecord]
 	GuestMetricsRef = Ref[GuestMetricsRecord]
 )
 
 // Fields land with their service.
 type (
-	VBDRecord          struct{}
 	VIFRecord          struct{}
 	GuestMetricsRecord struct{}
 )

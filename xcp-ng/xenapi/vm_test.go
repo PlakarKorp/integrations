@@ -23,6 +23,9 @@ func (f *fakeRPC) Call(_ context.Context, method string, out any, params ...any)
 	if f.err != nil {
 		return f.err
 	}
+	if out == nil {
+		return nil
+	}
 	return json.Unmarshal([]byte(f.result), out)
 }
 
@@ -122,4 +125,35 @@ func TestRefIsNull(t *testing.T) {
 	require.True(t, xenapi.VMRef("").IsNull())
 	require.True(t, xenapi.VMRef(xenapi.NullRef).IsNull())
 	require.False(t, xenapi.VMRef("OpaqueRef:vm-1").IsNull())
+}
+
+func TestVMGetByUUID(t *testing.T) {
+	rpc := &fakeRPC{result: `"OpaqueRef:vm-1"`}
+
+	ref, err := xenapi.New(rpc).VM.GetByUUID(context.Background(), "6c3f1c1e-2f2a-4b3e-9c1d-0a1b2c3d4e5f")
+	require.NoError(t, err)
+
+	require.Equal(t, "VM.get_by_uuid", rpc.method)
+	require.Equal(t, []any{"6c3f1c1e-2f2a-4b3e-9c1d-0a1b2c3d4e5f"}, rpc.params)
+	require.Equal(t, xenapi.VMRef("OpaqueRef:vm-1"), ref)
+}
+
+func TestVMSnapshot(t *testing.T) {
+	rpc := &fakeRPC{result: `"OpaqueRef:snap-1"`}
+
+	ref, err := xenapi.New(rpc).VM.Snapshot(context.Background(), "OpaqueRef:vm-1", "plakar")
+	require.NoError(t, err)
+
+	require.Equal(t, "VM.snapshot", rpc.method)
+	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1"), "plakar"}, rpc.params)
+	require.Equal(t, xenapi.VMRef("OpaqueRef:snap-1"), ref)
+}
+
+func TestVMDestroy(t *testing.T) {
+	rpc := &fakeRPC{}
+
+	require.NoError(t, xenapi.New(rpc).VM.Destroy(context.Background(), "OpaqueRef:snap-1"))
+
+	require.Equal(t, "VM.destroy", rpc.method)
+	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:snap-1")}, rpc.params)
 }

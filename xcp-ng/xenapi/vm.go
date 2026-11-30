@@ -1,6 +1,7 @@
 package xenapi
 
 import (
+	"context"
 	"slices"
 
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
@@ -59,4 +60,17 @@ func (vm VMRecord) IsRegularVM() bool {
 // CanSnapshot reports whether the VM may be snapshotted right now.
 func (vm VMRecord) CanSnapshot() bool {
 	return vm.IsRegularVM() && slices.Contains(vm.AllowedOperations, "snapshot")
+}
+
+// Snapshot takes a snapshot of vm named name and returns its ref.
+func (s VMService) Snapshot(ctx context.Context, vm VMRef, name string) (VMRef, error) {
+	var ref VMRef
+	err := s.rpc.Call(ctx, "VM.snapshot", &ref, vm, name)
+	return ref, err
+}
+
+// Destroy removes the VM object. Its VDIs are left behind: destroy them
+// separately.
+func (s VMService) Destroy(ctx context.Context, vm VMRef) error {
+	return s.rpc.Call(ctx, "VM.destroy", nil, vm)
 }
