@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -387,4 +388,40 @@ func TestInt64AcceptsNumberAndString(t *testing.T) {
 	require.Equal(t, xapi.Int64(0), out.Null)
 
 	require.Error(t, json.Unmarshal([]byte(`{"n": "lots"}`), &out))
+}
+func TestTransferURLCarriesSession(t *testing.T) {
+	srv := newServer(t, loginThen([]string{"OpaqueRef:s1"}, nil))
+	c := loggedIn(t, srv)
+
+	u, err := c.TransferURL("export_raw_vdi", url.Values{"vdi": {"vdi-uuid"}, "format": {"raw"}})
+	require.NoError(t, err)
+
+	base, _, _ := strings.Cut(u.String(), "?")
+	require.Equal(t, srv.URL+"/export_raw_vdi", base)
+	require.Equal(t, url.Values{
+		"vdi":        {"vdi-uuid"},
+		"format":     {"raw"},
+		"session_id": {"OpaqueRef:s1"},
+	}, u.Query())
+}
+
+func TestTransferURLRequiresLogin(t *testing.T) {
+	srv := newServer(t, func(rpcRequest) (any, []string) { return nil, nil })
+
+	_, err := newClient(t, srv).TransferURL("export_raw_vdi", nil)
+
+	require.ErrorContains(t, err, "not logged in")
+}
+
+func TestTransportReachesServer(t *testing.T) {
+	srv := newServer(t, loginThen([]string{"OpaqueRef:s1"}, nil))
+	c := loggedIn(t, srv)
+	u, err := c.TransferURL("jsonrpc", nil)
+	require.NoError(t, err)
+
+	// The test server's certificate is self-signed: this only succeeds with
+	// the client's TLS settings.
+	resp, err := (&http.Client{Transport: c.Transport()}).Get(u.String())
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
 }
