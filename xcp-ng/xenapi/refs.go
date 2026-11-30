@@ -1,4 +1,4 @@
-package client
+package xenapi
 
 // Ref is an OpaqueRef to a XAPI object of class R. Each class gets its own
 // ref type so a VDI ref can't be passed to a VM call. Refs are only valid

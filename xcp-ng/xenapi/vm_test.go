@@ -1,12 +1,12 @@
-package client_test
+package xenapi_test
 
 import (
 	"context"
 	"encoding/json"
 	"testing"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/client"
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
+	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,27 +56,27 @@ const vmRecordJSON = `{
 
 func TestVMGetRecord(t *testing.T) {
 	rpc := &fakeRPC{result: vmRecordJSON}
-	c := client.New(rpc)
+	c := xenapi.New(rpc)
 
 	vm, err := c.VM.GetRecord(context.Background(), "OpaqueRef:vm-1")
 	require.NoError(t, err)
 
 	require.Equal(t, "VM.get_record", rpc.method)
-	require.Equal(t, []any{client.VMRef("OpaqueRef:vm-1")}, rpc.params)
+	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1")}, rpc.params)
 
 	require.Equal(t, "6c3f1c1e-2f2a-4b3e-9c1d-0a1b2c3d4e5f", vm.UUID)
 	require.Equal(t, "web-01", vm.NameLabel)
 	require.Equal(t, "front", vm.NameDescription)
-	require.Equal(t, client.PowerStateRunning, vm.PowerState)
+	require.Equal(t, xenapi.PowerStateRunning, vm.PowerState)
 	require.False(t, vm.IsATemplate)
 	require.False(t, vm.IsASnapshot)
 	require.False(t, vm.IsControlDomain)
 	require.Equal(t, []string{"snapshot", "clean_shutdown", "hard_shutdown"}, vm.AllowedOperations)
 	require.Equal(t, []string{"prod", "web"}, vm.Tags)
 	require.Equal(t, map[string]string{"base_template_name": "Debian Bookworm 12"}, vm.OtherConfig)
-	require.Equal(t, []client.VBDRef{"OpaqueRef:vbd-1", "OpaqueRef:vbd-2"}, vm.VBDs)
-	require.Equal(t, []client.VIFRef{"OpaqueRef:vif-1"}, vm.VIFs)
-	require.Equal(t, client.GuestMetricsRef("OpaqueRef:gm-1"), vm.GuestMetrics)
+	require.Equal(t, []xenapi.VBDRef{"OpaqueRef:vbd-1", "OpaqueRef:vbd-2"}, vm.VBDs)
+	require.Equal(t, []xenapi.VIFRef{"OpaqueRef:vif-1"}, vm.VIFs)
+	require.Equal(t, xenapi.GuestMetricsRef("OpaqueRef:gm-1"), vm.GuestMetrics)
 	require.Equal(t, xapi.Int64(4), vm.VCPUsMax)
 	require.Equal(t, xapi.Int64(2), vm.VCPUsAtStartup)
 	require.Equal(t, xapi.Int64(536870912), vm.MemoryStaticMin)
@@ -92,21 +92,21 @@ func TestVMGetRecord(t *testing.T) {
 func TestVMGetRecordPassesErrorThrough(t *testing.T) {
 	rpc := &fakeRPC{err: &xapi.Error{Method: "VM.get_record", Code: xapi.CodeHandleInvalid, Params: []string{"VM", "OpaqueRef:gone"}}}
 
-	_, err := client.New(rpc).VM.GetRecord(context.Background(), "OpaqueRef:gone")
+	_, err := xenapi.New(rpc).VM.GetRecord(context.Background(), "OpaqueRef:gone")
 
 	require.True(t, xapi.IsCode(err, xapi.CodeHandleInvalid), err)
 }
 
 func TestVMRecordHelpers(t *testing.T) {
-	regular := client.VMRecord{AllowedOperations: []string{"snapshot"}}
+	regular := xenapi.VMRecord{AllowedOperations: []string{"snapshot"}}
 	require.True(t, regular.IsRegularVM())
 	require.True(t, regular.CanSnapshot())
 
-	busy := client.VMRecord{AllowedOperations: []string{"clean_shutdown"}}
+	busy := xenapi.VMRecord{AllowedOperations: []string{"clean_shutdown"}}
 	require.True(t, busy.IsRegularVM())
 	require.False(t, busy.CanSnapshot())
 
-	for name, vm := range map[string]client.VMRecord{
+	for name, vm := range map[string]xenapi.VMRecord{
 		"template": {IsATemplate: true, AllowedOperations: []string{"snapshot"}},
 		"snapshot": {IsASnapshot: true, AllowedOperations: []string{"snapshot"}},
 		"dom0":     {IsControlDomain: true, AllowedOperations: []string{"snapshot"}},
@@ -119,7 +119,7 @@ func TestVMRecordHelpers(t *testing.T) {
 }
 
 func TestRefIsNull(t *testing.T) {
-	require.True(t, client.VMRef("").IsNull())
-	require.True(t, client.VMRef(client.NullRef).IsNull())
-	require.False(t, client.VMRef("OpaqueRef:vm-1").IsNull())
+	require.True(t, xenapi.VMRef("").IsNull())
+	require.True(t, xenapi.VMRef(xenapi.NullRef).IsNull())
+	require.False(t, xenapi.VMRef("OpaqueRef:vm-1").IsNull())
 }
