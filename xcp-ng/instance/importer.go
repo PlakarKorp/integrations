@@ -58,7 +58,7 @@ func (imp *Importer) Flags() location.Flags { return location.FLAG_STREAM }
 func (vi *Importer) Import(ctx context.Context, records chan<- *integration.Record, results <-chan *integration.Result) (map[string]string, error) {
 	defer close(records)
 
-	return nil, errors.New("Not implemented")
+	return nil, errors.New("not implemented")
 }
 
 func (i *Importer) Ping(ctx context.Context) error {
