@@ -1,4 +1,5 @@
 package instance
+<<<<<<< Updated upstream
 
 import (
 	"context"
@@ -68,3 +69,5 @@ func (imp *Importer) Ping(ctx context.Context) error {
 func (imp *Importer) Close(ctx context.Context) error {
 	return imp.rpc.Logout(ctx)
 }
+=======
+>>>>>>> Stashed changes
