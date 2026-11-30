@@ -68,7 +68,7 @@ func destroySnapshot(ctx context.Context, api *xenapi.Client, snap xenapi.VMRef)
 		if vbd.Type != xenapi.VBDTypeDisk || vbd.VDI.IsNull() {
 			continue
 		}
-		err = retry(ctx, func() error { return api.VDI.Destroy(ctx, vbd.VDI) })
+		err = retry(func() error { return api.VDI.Destroy(ctx, vbd.VDI) })
 		if err != nil {
 			errs = append(errs, fmt.Errorf("destroy snapshot %s vdi: %w", record.UUID, err))
 		}
@@ -79,22 +79,19 @@ func destroySnapshot(ctx context.Context, api *xenapi.Client, snap xenapi.VMRef)
 		return fmt.Errorf("snapshot %s (%s) kept: %w", record.UUID, record.NameLabel, errors.Join(errs...))
 	}
 
-	err = retry(ctx, func() error { return api.VM.Destroy(ctx, snap) })
+	err = retry(func() error { return api.VM.Destroy(ctx, snap) })
 	if err != nil {
 		return fmt.Errorf("destroy snapshot %s: %w", record.UUID, err)
 	}
 	return nil
 }
 
-func retry(ctx context.Context, fn func() error) error {
+// retry runs fn up to destroyAttempts times.
+func retry(fn func() error) error {
 	var err error
 	for attempt := range destroyAttempts {
 		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return errors.Join(err, ctx.Err())
-			case <-time.After(retryDelay):
-			}
+			time.Sleep(retryDelay)
 		}
 		if err = fn(); err == nil {
 			return nil
