@@ -2,6 +2,7 @@ package xenapi
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
@@ -21,6 +22,10 @@ const (
 
 // VMRecord holds the VM.get_record fields we use.
 type VMRecord struct {
+	// Raw is the record as XAPI sent it. We decode only some of its fields
+	// for now, and a backup must keep them all for a restore to use later.
+	Raw json.RawMessage `json:"-"`
+
 	UUID            string `json:"uuid"`
 	NameLabel       string `json:"name_label"`
 	NameDescription string `json:"name_description"`
@@ -49,6 +54,16 @@ type VMRecord struct {
 	Platform      map[string]string `json:"platform"`
 	NVRAM         map[string]string `json:"NVRAM"`
 	BIOSStrings   map[string]string `json:"bios_strings"`
+}
+
+// UnmarshalJSON decodes the fields we use and keeps the whole record in Raw.
+func (vm *VMRecord) UnmarshalJSON(b []byte) error {
+	type plain VMRecord
+	if err := json.Unmarshal(b, (*plain)(vm)); err != nil {
+		return err
+	}
+	vm.Raw = append(json.RawMessage(nil), b...)
+	return nil
 }
 
 // IsRegularVM reports whether the record is a VM proper, not a template,

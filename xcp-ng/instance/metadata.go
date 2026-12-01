@@ -1,10 +1,19 @@
 package instance
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
+	"time"
+
+	"github.com/PlakarKorp/integration-sdk"
 )
+
+// vmConfigPath holds the VM's full record, for what a restore applies once
+// the disks are in place.
+const vmConfigPath = "/.vm-config.json"
 
 // metadataVersion is bumped when the keys of the import metadata change
 // meaning.
@@ -50,4 +59,18 @@ func importMetadata(vmSnap vmSnapshot) (map[string]string, error) {
 		meta["cores_per_socket"] = v
 	}
 	return meta, nil
+}
+
+// vmConfigRecord returns the VM's record as XAPI sent it, using its Raw contents rather then what
+// we have defined, which is a subset of all available parameters from a vm record
+func vmConfigRecord(vmSnap vmSnapshot) (*integration.Record, error) {
+	var config bytes.Buffer
+	if err := json.Indent(&config, vmSnap.VM.Raw, "", "  "); err != nil {
+		return nil, fmt.Errorf("encode vm config: %w", err)
+	}
+	return &integration.Record{
+		Pathname: vmConfigPath,
+		FileInfo: integration.FileInfo{Lname: ".vm-config.json", Lsize: int64(config.Len()), Lmode: 0o600, LmodTime: time.Now()},
+		Reader:   io.NopCloser(&config),
+	}, nil
 }

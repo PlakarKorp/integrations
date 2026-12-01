@@ -80,6 +80,14 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 	if err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
+
+	config, err := vmConfigRecord(vmSnap)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	if err := sendRecord(ctx, records, config); err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
 	for _, d := range disks {
 		if err := imp.backupDisk(ctx, records, d); err != nil {
 			return nil, fmt.Errorf("vm %s: disk %s: %w", imp.serverID, d.VBD.Userdevice, err)

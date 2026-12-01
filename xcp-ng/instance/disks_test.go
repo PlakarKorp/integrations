@@ -23,7 +23,7 @@ func TestImportBacksUpDisks(t *testing.T) {
 	require.NoError(t, imp.Close(context.Background()))
 
 	// Only the disk, never the CD drives.
-	require.ElementsMatch(t, []string{"/block-storage/disk-0/.METADATA.json", "/block-storage/disk-0/disk.raw"}, keys(got))
+	require.ElementsMatch(t, []string{"/.vm-config.json", "/block-storage/disk-0/.METADATA.json", "/block-storage/disk-0/disk.raw"}, keys(got))
 	assert.Equal(t, diskContents, got["/block-storage/disk-0/disk.raw"])
 
 	var meta struct {

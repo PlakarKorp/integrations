@@ -2,6 +2,7 @@ package instance_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -117,4 +118,24 @@ func TestImportReturnsNoMetadataOnFailure(t *testing.T) {
 	meta, err := runImportMetadata(t, newImporter(t, f))
 	require.Error(t, err)
 	assert.Nil(t, meta)
+}
+
+func TestImportBacksUpVMConfig(t *testing.T) {
+	f := newFakeXAPI(t)
+	vm := map[string]any{
+		"power_state":     "Running",
+		"HVM_boot_policy": "BIOS order",
+		"NVRAM":           map[string]string{"EFI-variables": "base64=="},
+	}
+	vmWithRecords(f, vm, map[string]any{"power_state": "Halted"})
+	imp := newImporter(t, f)
+
+	got, err := runImport(imp)
+	require.NoError(t, err)
+	require.NoError(t, imp.Close(context.Background()))
+
+	// The whole record of the VM, fields we do not decode included.
+	want, err := json.Marshal(vm)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), got["/.vm-config.json"])
 }

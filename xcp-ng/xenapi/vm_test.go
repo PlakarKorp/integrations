@@ -90,6 +90,7 @@ func TestVMGetRecord(t *testing.T) {
 	require.Equal(t, "2", vm.Platform["cores-per-socket"])
 	require.Equal(t, "base64==", vm.NVRAM["EFI-variables"])
 	require.Equal(t, "Xen", vm.BIOSStrings["bios-vendor"])
+	require.JSONEq(t, vmRecordJSON, string(vm.Raw))
 }
 
 func TestVMGetRecordPassesErrorThrough(t *testing.T) {
