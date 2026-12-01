@@ -1,0 +1,9 @@
+{
+  "vdi_destroy_removes_vbd": true,
+  "vdi_destroy_updates_vm_vbds": true,
+  "vdi_destroy_updates_source_snapshots": true,
+  "vm_destroy_removes_vbds": true,
+  "vm_destroy_keeps_vdis": true,
+  "vm_destroy_updates_parent_snapshots": true,
+  "vm_destroy_leaves_vdi_without_vbds": true
+}

@@ -1,0 +1,221 @@
+[
+  {
+    "name": "wrong password",
+    "method": "session.login_with_password",
+    "params": [
+      "root",
+      "wrong",
+      "0.1",
+      "plakar-capture"
+    ],
+    "message": "SESSION_AUTHENTICATION_FAILED",
+    "data": [
+      "root",
+      "Authentication failure"
+    ]
+  },
+  {
+    "name": "login param count",
+    "method": "session.login_with_password",
+    "params": [
+      "root"
+    ],
+    "message": "MESSAGE_PARAMETER_COUNT_MISMATCH",
+    "data": [
+      "session.login_with_password",
+      "2",
+      "1"
+    ]
+  },
+  {
+    "name": "unknown session",
+    "method": "VM.get_all",
+    "params": [
+      "OpaqueRef:bogus"
+    ],
+    "message": "SESSION_INVALID",
+    "data": [
+      "OpaqueRef:bogus"
+    ]
+  },
+  {
+    "name": "logout unknown session",
+    "method": "session.logout",
+    "params": [
+      "OpaqueRef:bogus"
+    ],
+    "message": "SESSION_INVALID",
+    "data": [
+      "OpaqueRef:bogus"
+    ]
+  },
+  {
+    "name": "unknown ref",
+    "method": "VM.get_record",
+    "params": [
+      "\u003csession\u003e",
+      "OpaqueRef:nope"
+    ],
+    "message": "HANDLE_INVALID",
+    "data": [
+      "VM",
+      "OpaqueRef:nope"
+    ]
+  },
+  {
+    "name": "ref of another class",
+    "method": "VDI.get_record",
+    "params": [
+      "\u003csession\u003e",
+      "\u003cvm\u003e"
+    ],
+    "message": "HANDLE_INVALID",
+    "data": [
+      "VDI",
+      "\u003cvm\u003e"
+    ]
+  },
+  {
+    "name": "unknown uuid",
+    "method": "VM.get_by_uuid",
+    "params": [
+      "\u003csession\u003e",
+      "00000000-0000-0000-0000-000000000000"
+    ],
+    "message": "UUID_INVALID",
+    "data": [
+      "VM",
+      "00000000-0000-0000-0000-000000000000"
+    ]
+  },
+  {
+    "name": "uuid of another class",
+    "method": "VDI.get_by_uuid",
+    "params": [
+      "\u003csession\u003e",
+      "\u003cvm-uuid\u003e"
+    ],
+    "message": "UUID_INVALID",
+    "data": [
+      "VDI",
+      "\u003cvm-uuid\u003e"
+    ]
+  },
+  {
+    "name": "unknown method",
+    "method": "VM.nope",
+    "params": [
+      "\u003csession\u003e"
+    ],
+    "message": "MESSAGE_METHOD_UNKNOWN",
+    "data": [
+      "VM.nope"
+    ]
+  },
+  {
+    "name": "unknown field getter",
+    "method": "VM.get_nope",
+    "params": [
+      "\u003csession\u003e",
+      "\u003cvm\u003e"
+    ],
+    "message": "MESSAGE_METHOD_UNKNOWN",
+    "data": [
+      "VM.get_nope"
+    ]
+  },
+  {
+    "name": "too few params",
+    "method": "VM.get_record",
+    "params": [
+      "\u003csession\u003e"
+    ],
+    "message": "MESSAGE_PARAMETER_COUNT_MISMATCH",
+    "data": [
+      "VM.get_record",
+      "1",
+      "0"
+    ]
+  },
+  {
+    "name": "too many params",
+    "method": "VM.get_record",
+    "params": [
+      "\u003csession\u003e",
+      "a",
+      "b"
+    ],
+    "message": "MESSAGE_PARAMETER_COUNT_MISMATCH",
+    "data": [
+      "VM.get_record",
+      "1",
+      "2"
+    ]
+  },
+  {
+    "name": "no params",
+    "method": "VM.get_record",
+    "params": [],
+    "message": "MESSAGE_PARAMETER_COUNT_MISMATCH",
+    "data": [
+      "VM.get_record",
+      "1",
+      "-1"
+    ]
+  },
+  {
+    "name": "param count before session",
+    "method": "VM.get_record",
+    "params": [
+      "OpaqueRef:bogus",
+      "a",
+      "b"
+    ],
+    "message": "MESSAGE_PARAMETER_COUNT_MISMATCH",
+    "data": [
+      "VM.get_record",
+      "1",
+      "2"
+    ]
+  },
+  {
+    "name": "snapshot param count",
+    "method": "VM.snapshot",
+    "params": [
+      "\u003csession\u003e",
+      "\u003cvm\u003e"
+    ],
+    "message": "MESSAGE_PARAMETER_COUNT_MISMATCH",
+    "data": [
+      "VM.snapshot",
+      "2",
+      "1"
+    ]
+  },
+  {
+    "name": "get_all param count",
+    "method": "VM.get_all",
+    "params": [
+      "\u003csession\u003e",
+      "x"
+    ],
+    "message": "MESSAGE_PARAMETER_COUNT_MISMATCH",
+    "data": [
+      "VM.get_all",
+      "0",
+      "1"
+    ]
+  },
+  {
+    "name": "wrong param type",
+    "method": "VM.get_record",
+    "params": [
+      "\u003csession\u003e",
+      42
+    ],
+    "message": "INTERNAL_ERROR",
+    "data": [
+      "Failure(\"Expected string, got 'I(42)'\")"
+    ]
+  }
+]
