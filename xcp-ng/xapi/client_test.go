@@ -62,7 +62,7 @@ func newServer(t *testing.T, handle handler) *server {
 		result, failure := handle(req)
 		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		if failure != nil {
-			resp["error"] = map[string]any{"code": 1, "message": failure[0], "data": failure}
+			resp["error"] = map[string]any{"code": 1, "message": failure[0], "data": failure[1:]}
 		} else {
 			resp["result"] = result
 		}
@@ -196,6 +196,23 @@ func TestReturnsTypedError(t *testing.T) {
 	require.True(t, xapi.IsCode(err, xapi.CodeOperationNotAllowed))
 	require.False(t, xapi.IsCode(err, xapi.CodeHandleInvalid))
 	require.Equal(t, "xapi: VM.snapshot: OPERATION_NOT_ALLOWED (snapshot in progress)", err.Error())
+}
+
+// The error as an XCP-ng 8.3 pool master sends it.
+func TestErrorCodeComesFromMessage(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":1,"message":"HANDLE_INVALID","data":["VM","OpaqueRef:nope"]},"id":1}`))
+	}))
+	defer srv.Close()
+	c, err := xapi.New(xapi.Config{URL: srv.URL, User: "root", Password: "hunter2", InsecureSkipVerify: true})
+	require.NoError(t, err)
+
+	err = c.Login(context.Background())
+
+	xapiErr, ok := errors.AsType[*xapi.Error](err)
+	require.True(t, ok, err)
+	require.Equal(t, xapi.CodeHandleInvalid, xapiErr.Code)
+	require.Equal(t, []string{"VM", "OpaqueRef:nope"}, xapiErr.Params)
 }
 
 func TestErrorWithoutDescriptionUsesMessage(t *testing.T) {
