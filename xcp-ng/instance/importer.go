@@ -2,12 +2,12 @@ package instance
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
+	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/transfer"
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
 )
@@ -17,6 +17,7 @@ const protocolName = "xcp-ng-instance"
 type Importer struct {
 	rpc      *xapi.Client
 	api      *xenapi.Client
+	transfer *transfer.HTTP
 	serverID string
 
 	// snapshot is taken by Import and destroyed by Close, which runs
@@ -51,6 +52,7 @@ func NewImporter(ctx context.Context, opts *integration.Options, name string, co
 	return &Importer{
 		rpc:      rpc,
 		api:      xenapi.New(rpc),
+		transfer: transfer.NewHTTP(rpc),
 		serverID: vmUUID,
 	}, nil
 }
@@ -69,7 +71,16 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 	}
 	imp.snapshot = snap
 
-	return nil, errors.New("disk export not implemented")
+	disks, err := snapshotDisks(ctx, imp.api, snap)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	for _, d := range disks {
+		if err := imp.backupDisk(ctx, records, d); err != nil {
+			return nil, fmt.Errorf("vm %s: disk %s: %w", imp.serverID, d.vbd.Userdevice, err)
+		}
+	}
+	return nil, nil //nolint:nilnil // no import metadata
 }
 
 func (imp *Importer) Ping(ctx context.Context) error {

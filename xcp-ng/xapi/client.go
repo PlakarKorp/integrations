@@ -150,6 +150,30 @@ func (c *Client) Session() string {
 	return c.session
 }
 
+// TransferURL returns the URL of a transfer endpoint (export_raw_vdi, ...)
+// on the pool master, with query and the session ref as session_id. The
+// session ref is a credential: keep the URL out of errors and logs.
+func (c *Client) TransferURL(path string, query url.Values) (*url.URL, error) {
+	base, session := c.state()
+	if session == "" {
+		return nil, fmt.Errorf("xapi: %s: not logged in", path)
+	}
+	q := url.Values{}
+	for k, v := range query {
+		q[k] = v
+	}
+	q.Set("session_id", session)
+	u := base.JoinPath(path)
+	u.RawQuery = q.Encode()
+	return u, nil
+}
+
+// Transport returns the client's HTTP transport, so transfers share its TLS
+// settings.
+func (c *Client) Transport() http.RoundTripper {
+	return c.http.Transport
+}
+
 // Call invokes method with the session ref prepended to params and decodes
 // the result into out, which may be nil. On SESSION_INVALID it logs in again
 // and retries once; on HOST_IS_SLAVE it switches to the pool master, logs in
