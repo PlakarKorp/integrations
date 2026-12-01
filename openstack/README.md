@@ -80,8 +80,11 @@ reads a snapshot's bytes. It then reads the temporary volume one of two ways:
   device it turns up as (`/dev/disk/by-id/virtio-<volume-id>`, or its
   virtio-scsi equivalent). Nothing goes through Glance. plakar learns which
   server it is on from the metadata service, or from DMI when that is
-  disabled. Reading a block device needs root or the `disk` group: run plakar
-  as root, or `usermod -aG disk <user>`.
+  disabled. DMI's `/sys/class/dmi/id/product_uuid` is readable by root only,
+  so when the metadata service is unreachable, plakar must run as root to tell
+  whether attach is possible; otherwise it goes through Glance. Reading a
+  block device needs root or the `disk` group: run plakar as root, or
+  `usermod -aG disk <user>`.
 - Otherwise, or when the attach fails (Nova refuses cross-AZ attaches on some
   clouds, say), no device turns up within a minute or it cannot be read, the
   temporary volume is uploaded to Glance and the image streamed into the
