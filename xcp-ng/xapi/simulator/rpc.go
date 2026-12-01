@@ -11,11 +11,11 @@ import (
 	"sync"
 )
 
-// Failure is a XAPI error description, ["CODE", "param", ...]. Return it
+// Error is a XAPI error description, ["CODE", "param", ...]. Return it
 // from an interceptor to answer with that error.
-type Failure []string
+type Error []string
 
-func (f Failure) Error() string { return strings.Join(f, " ") }
+func (e Error) Error() string { return strings.Join(e, " ") }
 
 // Handler answers a call. Params leave out the session ref.
 type Handler func(params []any) (any, error)
@@ -51,7 +51,7 @@ func (s *Simulator) Fail(method string, times int, desc ...string) {
 		}
 		mu.Unlock()
 		if fail {
-			return nil, Failure(desc)
+			return nil, Error(desc)
 		}
 		return next(params)
 	})
@@ -145,7 +145,7 @@ func (s *Simulator) call(name string, params []any) (any, error) {
 	ics := slices.Clone(s.interceptors[name])
 	s.mu.Unlock()
 	if !known && len(ics) == 0 {
-		return nil, Failure{"MESSAGE_METHOD_UNKNOWN", name}
+		return nil, Error{"MESSAGE_METHOD_UNKNOWN", name}
 	}
 	if known && (len(args) < m.arity || len(args) > m.arity+m.optional) {
 		// XAPI counts params without the session ref, and a missing session
@@ -154,20 +154,20 @@ func (s *Simulator) call(name string, params []any) (any, error) {
 		if !m.sessionless {
 			got--
 		}
-		return nil, Failure{"MESSAGE_PARAMETER_COUNT_MISMATCH", name, strconv.Itoa(m.arity), strconv.Itoa(got)}
+		return nil, Error{"MESSAGE_PARAMETER_COUNT_MISMATCH", name, strconv.Itoa(m.arity), strconv.Itoa(got)}
 	}
 	if !m.sessionless {
 		s.mu.Lock()
 		valid := s.sessions[session]
 		s.mu.Unlock()
 		if !valid {
-			return nil, Failure{"SESSION_INVALID", session}
+			return nil, Error{"SESSION_INVALID", session}
 		}
 	}
 
 	h := func(args []any) (any, error) {
 		if !known {
-			return nil, Failure{"MESSAGE_METHOD_UNKNOWN", name}
+			return nil, Error{"MESSAGE_METHOD_UNKNOWN", name}
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -183,9 +183,9 @@ func (s *Simulator) call(name string, params []any) (any, error) {
 // rpcError encodes err as XAPI does over JSON-RPC: the code in message,
 // its params in data.
 func rpcError(err error) map[string]any {
-	var desc Failure
+	var desc Error
 	if !errors.As(err, &desc) || len(desc) == 0 {
-		desc = Failure{"INTERNAL_ERROR", err.Error()}
+		desc = Error{"INTERNAL_ERROR", err.Error()}
 	}
 	return map[string]any{"code": 1, "message": desc[0], "data": desc[1:]}
 }
@@ -194,7 +194,7 @@ func rpcError(err error) map[string]any {
 func stringParam(params []any, i int) (string, error) {
 	v, ok := params[i].(string)
 	if !ok {
-		return "", Failure{"INTERNAL_ERROR", fmt.Sprintf("Failure(\"Expected string, got '%s'\")", rpcValue(params[i]))}
+		return "", Error{"INTERNAL_ERROR", fmt.Sprintf("Failure(\"Expected string, got '%s'\")", rpcValue(params[i]))}
 	}
 	return v, nil
 }
@@ -219,7 +219,7 @@ func (s *Simulator) login(_ string, params []any) (any, error) {
 	user, _ := params[0].(string)
 	password, _ := params[1].(string)
 	if user != User || password != Password {
-		return nil, Failure{"SESSION_AUTHENTICATION_FAILED", user, "Authentication failure"}
+		return nil, Error{"SESSION_AUTHENTICATION_FAILED", user, "Authentication failure"}
 	}
 	session := "OpaqueRef:" + newUUID()
 	s.sessions[session] = true

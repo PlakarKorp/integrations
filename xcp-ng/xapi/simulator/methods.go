@@ -25,7 +25,7 @@ func (s *Simulator) vmSnapshot(_ string, params []any) (any, error) {
 		return nil, err
 	}
 	if !slices.Contains(vm.refs("allowed_operations"), "snapshot") {
-		return nil, Failure{"OPERATION_NOT_ALLOWED", "snapshot not in allowed_operations of " + vmRef}
+		return nil, Error{"OPERATION_NOT_ALLOWED", "snapshot not in allowed_operations of " + vmRef}
 	}
 
 	now := xapiTime(time.Now())
@@ -99,7 +99,7 @@ func (s *Simulator) vmDestroy(_ string, params []any) (any, error) {
 		return nil, err
 	}
 	if state := vm.str("power_state"); state != "Halted" && state != "Suspended" {
-		return nil, Failure{"VM_BAD_POWER_STATE", ref, "halted", strings.ToLower(state)}
+		return nil, Error{"VM_BAD_POWER_STATE", ref, "halted", strings.ToLower(state)}
 	}
 	for _, vbdRef := range vm.refs("VBDs") {
 		if vdi, ok := s.objects[s.objects[vbdRef].str("VDI")]; ok {
@@ -128,7 +128,7 @@ func (s *Simulator) vdiDestroy(_ string, params []any) (any, error) {
 	vbds := vdi.refs("VBDs")
 	for _, vbdRef := range vbds {
 		if s.objects[vbdRef].bool("currently_attached") {
-			return nil, Failure{"VDI_IN_USE", ref, "destroy"}
+			return nil, Error{"VDI_IN_USE", ref, "destroy"}
 		}
 	}
 	for _, vbdRef := range vbds {

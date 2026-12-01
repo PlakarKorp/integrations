@@ -45,7 +45,7 @@ func (s *Simulator) remove(ref string) {
 func (s *Simulator) get(class, ref string) (*object, error) {
 	o, ok := s.objects[ref]
 	if !ok || o.class != class {
-		return nil, Failure{"HANDLE_INVALID", class, ref}
+		return nil, Error{"HANDLE_INVALID", class, ref}
 	}
 	return o, nil
 }
@@ -53,7 +53,7 @@ func (s *Simulator) get(class, ref string) (*object, error) {
 func (s *Simulator) byUUID(class, uuid string) (string, error) {
 	ref, ok := s.uuids[uuid]
 	if !ok || s.objects[ref].class != class {
-		return "", Failure{"UUID_INVALID", class, uuid}
+		return "", Error{"UUID_INVALID", class, uuid}
 	}
 	return ref, nil
 }
