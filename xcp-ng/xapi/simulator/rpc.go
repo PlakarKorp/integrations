@@ -3,6 +3,7 @@ package simulator
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -147,11 +148,13 @@ func (s *Simulator) call(name string, params []any) (any, error) {
 		return nil, Failure{"MESSAGE_METHOD_UNKNOWN", name}
 	}
 	if known && (len(args) < m.arity || len(args) > m.arity+m.optional) {
-		want := m.arity
+		// XAPI counts params without the session ref, and a missing session
+		// ref as -1.
+		got := len(params)
 		if !m.sessionless {
-			want++
+			got--
 		}
-		return nil, Failure{"MESSAGE_PARAMETER_COUNT_MISMATCH", name, strconv.Itoa(want), strconv.Itoa(len(params))}
+		return nil, Failure{"MESSAGE_PARAMETER_COUNT_MISMATCH", name, strconv.Itoa(m.arity), strconv.Itoa(got)}
 	}
 	if !m.sessionless {
 		s.mu.Lock()
@@ -177,23 +180,39 @@ func (s *Simulator) call(name string, params []any) (any, error) {
 	return h(args)
 }
 
-// rpcError encodes err as XAPI does over JSON-RPC: the description in data,
-// its code in message.
+// rpcError encodes err as XAPI does over JSON-RPC: the code in message,
+// its params in data.
 func rpcError(err error) map[string]any {
 	var desc Failure
 	if !errors.As(err, &desc) || len(desc) == 0 {
 		desc = Failure{"INTERNAL_ERROR", err.Error()}
 	}
-	return map[string]any{"code": 1, "message": desc[0], "data": desc}
+	return map[string]any{"code": 1, "message": desc[0], "data": desc[1:]}
 }
 
 // stringParam returns params[i] as a string, refs and uuids included.
 func stringParam(params []any, i int) (string, error) {
 	v, ok := params[i].(string)
 	if !ok {
-		return "", Failure{"FIELD_TYPE_ERROR", strconv.Itoa(i)}
+		return "", Failure{"INTERNAL_ERROR", fmt.Sprintf("Failure(\"Expected string, got '%s'\")", rpcValue(params[i]))}
 	}
 	return v, nil
+}
+
+// rpcValue formats a param as XAPI's OCaml rpc library prints it in errors.
+func rpcValue(v any) string {
+	switch v := v.(type) {
+	case float64:
+		if v == float64(int64(v)) {
+			return fmt.Sprintf("I(%d)", int64(v))
+		}
+		return fmt.Sprintf("F(%g)", v)
+	case bool:
+		return fmt.Sprintf("B(%t)", v)
+	case nil:
+		return "N"
+	}
+	return fmt.Sprint(v)
 }
 
 func (s *Simulator) login(_ string, params []any) (any, error) {

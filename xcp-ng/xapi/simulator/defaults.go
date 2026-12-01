@@ -16,6 +16,7 @@ func vmDefaults() map[string]any {
 		"snapshot_of":        NullRef,
 		"snapshots":          []any{},
 		"snapshot_time":      epoch,
+		"snapshot_info":      map[string]any{},
 		"allowed_operations": []any{"snapshot", "clean_shutdown", "clean_reboot", "hard_shutdown", "hard_reboot", "suspend", "pause"},
 		"current_operations": map[string]any{},
 		"tags":               []any{},

@@ -33,13 +33,18 @@ func (s *Simulator) vmSnapshot(_ string, params []any) (any, error) {
 	fields["uuid"] = newUUID()
 	fields["name_label"] = name
 	fields["is_a_snapshot"] = true
+	fields["is_a_template"] = true
 	fields["snapshot_of"] = vmRef
+	fields["snapshot_info"] = map[string]any{
+		"disk-snapshot-type":      "crash_consistent",
+		"power-state-at-snapshot": vm.str("power_state"),
+	}
 	fields["snapshots"] = []any{}
 	fields["snapshot_time"] = now
 	fields["power_state"] = "Halted"
 	fields["resident_on"] = NullRef
 	fields["domid"] = json.Number("-1")
-	fields["allowed_operations"] = []any{"clone", "copy", "destroy", "export", "revert"}
+	fields["allowed_operations"] = []any{"destroy", "metadata_export", "export", "revert", "copy", "clone"}
 	fields["VBDs"] = []any{}
 	fields["VIFs"] = []any{}
 	snapRef := s.add("VM", fields)
@@ -50,7 +55,6 @@ func (s *Simulator) vmSnapshot(_ string, params []any) (any, error) {
 		vbdFields := vbd.record()
 		vbdFields["uuid"] = newUUID()
 		vbdFields["VM"] = snapRef
-		vbdFields["device"] = ""
 		vbdFields["currently_attached"] = false
 
 		vdi, ok := s.objects[vbd.str("VDI")]
@@ -70,6 +74,7 @@ func (s *Simulator) snapshotVDI(srcRef string, src *object, now string) string {
 	fields["location"] = fields["uuid"]
 	fields["is_a_snapshot"] = true
 	fields["snapshot_of"] = srcRef
+	fields["allowed_operations"] = []any{"copy", "generate_config", "clone", "forget", "update", "resize", "snapshot", "destroy"}
 	fields["snapshots"] = []any{}
 	fields["snapshot_time"] = now
 	fields["VBDs"] = []any{}

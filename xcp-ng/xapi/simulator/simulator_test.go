@@ -17,7 +17,7 @@ import (
 )
 
 // call sends one JSON-RPC request and returns its result, or the XAPI
-// error description.
+// error description, ["CODE", "param", ...].
 func call(t *testing.T, sim *simulator.Simulator, method string, params ...any) (json.RawMessage, []string) {
 	t.Helper()
 	if params == nil {
@@ -33,12 +33,13 @@ func call(t *testing.T, sim *simulator.Simulator, method string, params ...any) 
 	var res struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
-			Data []string `json:"data"`
+			Message string   `json:"message"`
+			Data    []string `json:"data"`
 		} `json:"error"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&res))
 	if res.Error != nil {
-		return nil, res.Error.Data
+		return nil, append([]string{res.Error.Message}, res.Error.Data...)
 	}
 	return res.Result, nil
 }
@@ -95,12 +96,12 @@ func TestErrors(t *testing.T) {
 	}{
 		"unknown method":   {"VM.frobnicate", []any{session}, []string{"MESSAGE_METHOD_UNKNOWN", "VM.frobnicate"}},
 		"unknown field":    {"VM.get_frobs", []any{session, vm.Ref}, []string{"MESSAGE_METHOD_UNKNOWN", "VM.get_frobs"}},
-		"param count":      {"VM.get_record", []any{session}, []string{"MESSAGE_PARAMETER_COUNT_MISMATCH", "VM.get_record", "2", "1"}},
+		"param count":      {"VM.get_record", []any{session}, []string{"MESSAGE_PARAMETER_COUNT_MISMATCH", "VM.get_record", "1", "0"}},
 		"ref of a VDI":     {"VM.get_record", []any{session, vm.Disks[0].VDI.Ref}, []string{"HANDLE_INVALID", "VM", vm.Disks[0].VDI.Ref}},
 		"unknown uuid":     {"VM.get_by_uuid", []any{session, "nope"}, []string{"UUID_INVALID", "VM", "nope"}},
 		"uuid of a VDI":    {"VM.get_by_uuid", []any{session, vm.Disks[0].VDI.UUID}, []string{"UUID_INVALID", "VM", vm.Disks[0].VDI.UUID}},
 		"invalid session":  {"VM.get_record", []any{"OpaqueRef:nope", vm.Ref}, []string{"SESSION_INVALID", "OpaqueRef:nope"}},
-		"wrong param type": {"VM.get_record", []any{session, 42}, []string{"FIELD_TYPE_ERROR", "0"}},
+		"wrong param type": {"VM.get_record", []any{session, 42}, []string{"INTERNAL_ERROR", `Failure("Expected string, got 'I(42)'")`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, failure := call(t, sim, tc.method, tc.params...)
@@ -269,8 +270,8 @@ func TestExportRawVDI(t *testing.T) {
 		"by uuid":        {session, disk.UUID, "raw", http.StatusOK, "disk\x00\x00\x00\x00"},
 		"by ref":         {session, disk.Ref, "raw", http.StatusOK, "disk\x00\x00\x00\x00"},
 		"bad session":    {"OpaqueRef:nope", disk.UUID, "raw", http.StatusUnauthorized, ""},
-		"unknown vdi":    {session, "nope", "raw", http.StatusNotFound, ""},
-		"unknown format": {session, disk.UUID, "vmdk", http.StatusBadRequest, ""},
+		"unknown vdi":    {session, "nope", "raw", http.StatusInternalServerError, ""},
+		"unknown format": {session, disk.UUID, "vmdk", http.StatusNotFound, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, body := export(t, sim, tc.session, tc.vdi, tc.format)

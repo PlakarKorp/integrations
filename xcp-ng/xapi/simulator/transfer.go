@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 )
 
 // HTTPInterceptor wraps a transfer handler. It may answer itself, e.g. with
@@ -52,7 +51,7 @@ func (s *Simulator) serveTransfer(name string, h http.HandlerFunc) http.HandlerF
 func (s *Simulator) exportRawVDI(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if format := q.Get("format"); format != "" && format != "raw" {
-		http.Error(w, "unsupported format "+format, http.StatusBadRequest)
+		http.Error(w, "unsupported format "+format, http.StatusNotFound)
 		return
 	}
 
@@ -70,13 +69,16 @@ func (s *Simulator) exportRawVDI(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		http.Error(w, "VDI not found", http.StatusNotFound)
+		http.Error(w, "VDI not found", http.StatusInternalServerError)
 		return
 	}
 
 	body := io.LimitReader(io.MultiReader(bytes.NewReader(contents), zeros{}), size)
+	// XAPI sends no Content-Length: the body ends when the connection does.
+	// Flushing the headers keeps net/http from adding one.
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.WriteHeader(http.StatusOK)
+	http.NewResponseController(w).Flush() //nolint:errcheck // best effort
 	_, _ = io.Copy(w, body)
 }
 
