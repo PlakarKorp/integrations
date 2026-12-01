@@ -18,29 +18,44 @@ const destroyAttempts = 3
 // retryDelay is the pause between destroy attempts. Tests shorten it.
 var retryDelay = 2 * time.Second
 
+// Consistency says how consistent the disks of a snapshot are.
+type Consistency string
+
+// CrashConsistent disks hold what a power cut would leave behind.
+const CrashConsistent Consistency = "crash-consistent"
+
+// vmSnapshot is a snapshot we took and what we know of how it was taken.
+type vmSnapshot struct {
+	Ref xenapi.VMRef
+	// VM is the VM as read just before the snapshot.
+	VM          xenapi.VMRecord
+	Consistency Consistency
+}
+
 // snapshot takes a snapshot of the VM with the given UUID.
-func snapshot(ctx context.Context, api *xenapi.Client, vmUUID string) (xenapi.VMRef, error) {
+func snapshot(ctx context.Context, api *xenapi.Client, vmUUID string) (vmSnapshot, error) {
 	vm, err := api.VM.GetByUUID(ctx, vmUUID)
 	if err != nil {
-		return "", fmt.Errorf("find vm %s: %w", vmUUID, err)
+		return vmSnapshot{}, fmt.Errorf("find vm %s: %w", vmUUID, err)
 	}
 	record, err := api.VM.GetRecord(ctx, vm)
 	if err != nil {
-		return "", fmt.Errorf("get vm %s: %w", vmUUID, err)
+		return vmSnapshot{}, fmt.Errorf("get vm %s: %w", vmUUID, err)
 	}
 	if !record.IsRegularVM() {
-		return "", fmt.Errorf("vm %s is a template, a snapshot or dom0", vmUUID)
+		return vmSnapshot{}, fmt.Errorf("vm %s is a template, a snapshot or dom0", vmUUID)
 	}
 	if !record.CanSnapshot() {
-		return "", fmt.Errorf("vm %s cannot be snapshotted right now, allowed operations: %v", vmUUID, record.AllowedOperations)
+		return vmSnapshot{}, fmt.Errorf("vm %s cannot be snapshotted right now, allowed operations: %v", vmUUID, record.AllowedOperations)
 	}
 
 	name := SnapshotPrefix + time.Now().UTC().Format(time.RFC3339)
 	snap, err := api.VM.Snapshot(ctx, vm, name)
 	if err != nil {
-		return "", fmt.Errorf("snapshot vm %s: %w", vmUUID, err)
+		return vmSnapshot{}, fmt.Errorf("snapshot vm %s: %w", vmUUID, err)
 	}
-	return snap, nil
+	// The guest is not frozen first.
+	return vmSnapshot{Ref: snap, VM: record, Consistency: CrashConsistent}, nil
 }
 
 // destroySnapshot removes a snapshot and its disks. VM.destroy alone would
