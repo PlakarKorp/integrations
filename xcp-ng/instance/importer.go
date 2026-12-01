@@ -7,9 +7,9 @@ import (
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/transfer"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/transfer"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 )
 
 const protocolName = "xcp-ng-instance"

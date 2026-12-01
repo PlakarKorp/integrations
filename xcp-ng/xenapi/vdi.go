@@ -3,7 +3,7 @@ package xenapi
 import (
 	"context"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
 )
 
 type VDIService struct {

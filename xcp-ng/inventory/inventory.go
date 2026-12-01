@@ -9,7 +9,7 @@ import (
 	"strconv"
 
 	"github.com/PlakarKorp/integration-sdk"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xoa"
+	"github.com/PlakarKorp/integrations/xcp-ng/xoa"
 )
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

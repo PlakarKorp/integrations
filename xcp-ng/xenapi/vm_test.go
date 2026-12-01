@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 	"github.com/stretchr/testify/require"
 )
 

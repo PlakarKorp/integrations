@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 	"github.com/stretchr/testify/require"
 )
 

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
 	"github.com/stretchr/testify/require"
 )
 

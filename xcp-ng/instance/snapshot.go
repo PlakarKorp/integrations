@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 )
 
 // SnapshotPrefix starts the name of every snapshot we take, so snapshots
