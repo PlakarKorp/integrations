@@ -11,12 +11,16 @@ type RPC interface {
 }
 
 type Client struct {
-	VM VMService
+	VM  VMService
+	VBD VBDService
+	VDI VDIService
 }
 
 func New(rpc RPC) *Client {
 	return &Client{
-		VM: VMService{objects[VMRecord]{rpc: rpc, class: "VM"}},
+		VM:  VMService{objects[VMRecord]{rpc: rpc, class: "VM"}},
+		VBD: VBDService{objects[VBDRecord]{rpc: rpc, class: "VBD"}},
+		VDI: VDIService{objects[VDIRecord]{rpc: rpc, class: "VDI"}},
 	}
 }
 
@@ -31,4 +35,10 @@ func (o objects[R]) GetRecord(ctx context.Context, ref Ref[R]) (R, error) {
 	var record R
 	err := o.rpc.Call(ctx, o.class+".get_record", &record, ref)
 	return record, err
+}
+
+func (o objects[R]) GetByUUID(ctx context.Context, uuid string) (Ref[R], error) {
+	var ref Ref[R]
+	err := o.rpc.Call(ctx, o.class+".get_by_uuid", &ref, uuid)
+	return ref, err
 }

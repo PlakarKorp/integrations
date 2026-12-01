@@ -14,7 +14,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^https?://[^/]+",
-      "description": "XAPI base URL of a pool host, e.g. https://xcp.example.com. A non-master host redirects to the pool master."
+      "description": "XAPI base URL of a pool host, e.g. https://xcp.example.com"
     },
     "xapi_username": {
       "type": "string",
