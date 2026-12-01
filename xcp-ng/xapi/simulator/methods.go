@@ -1,0 +1,143 @@
+package simulator
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+)
+
+// vmSnapshot follows xapi_vm_snapshot.ml: the snapshot is a halted copy of
+// the VM's config; each disk gets a new VDI linked to its source by
+// snapshot_of, CD drives keep pointing to the same ISO, and empty drives stay
+// empty.
+func (s *Simulator) vmSnapshot(_ string, params []any) (any, error) {
+	vmRef, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	name, err := stringParam(params, 1)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := s.get("VM", vmRef)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(vm.refs("allowed_operations"), "snapshot") {
+		return nil, Failure{"OPERATION_NOT_ALLOWED", "snapshot not in allowed_operations of " + vmRef}
+	}
+
+	now := xapiTime(time.Now())
+	fields := vm.record()
+	fields["uuid"] = newUUID()
+	fields["name_label"] = name
+	fields["is_a_snapshot"] = true
+	fields["snapshot_of"] = vmRef
+	fields["snapshots"] = []any{}
+	fields["snapshot_time"] = now
+	fields["power_state"] = "Halted"
+	fields["resident_on"] = NullRef
+	fields["domid"] = json.Number("-1")
+	fields["allowed_operations"] = []any{"clone", "copy", "destroy", "export", "revert"}
+	fields["VBDs"] = []any{}
+	fields["VIFs"] = []any{}
+	snapRef := s.add("VM", fields)
+	vm.appendRef("snapshots", snapRef)
+
+	for _, vbdRef := range vm.refs("VBDs") {
+		vbd := s.objects[vbdRef]
+		vbdFields := vbd.record()
+		vbdFields["uuid"] = newUUID()
+		vbdFields["VM"] = snapRef
+		vbdFields["device"] = ""
+		vbdFields["currently_attached"] = false
+
+		vdi, ok := s.objects[vbd.str("VDI")]
+		if ok && vbd.str("type") == "Disk" {
+			vbdFields["VDI"] = s.snapshotVDI(vbd.str("VDI"), vdi, now)
+		}
+		s.link(s.add("VBD", vbdFields))
+	}
+	return snapRef, nil
+}
+
+// snapshotVDI copies a disk for a snapshot and returns the copy's ref. The
+// copy shares the source's contents.
+func (s *Simulator) snapshotVDI(srcRef string, src *object, now string) string {
+	fields := src.record()
+	fields["uuid"] = newUUID()
+	fields["location"] = fields["uuid"]
+	fields["is_a_snapshot"] = true
+	fields["snapshot_of"] = srcRef
+	fields["snapshots"] = []any{}
+	fields["snapshot_time"] = now
+	fields["VBDs"] = []any{}
+	ref := s.add("VDI", fields)
+	s.objects[ref].contents = src.contents
+	src.appendRef("snapshots", ref)
+	if sr, ok := s.objects[src.str("SR")]; ok {
+		sr.appendRef("VDIs", ref)
+	}
+	return ref
+}
+
+// vmDestroy removes the VM and its VBDs. VDIs stay: XAPI leaves disks to
+// VDI.destroy.
+func (s *Simulator) vmDestroy(_ string, params []any) (any, error) {
+	ref, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := s.get("VM", ref)
+	if err != nil {
+		return nil, err
+	}
+	if state := vm.str("power_state"); state != "Halted" && state != "Suspended" {
+		return nil, Failure{"VM_BAD_POWER_STATE", ref, "halted", strings.ToLower(state)}
+	}
+	for _, vbdRef := range vm.refs("VBDs") {
+		if vdi, ok := s.objects[s.objects[vbdRef].str("VDI")]; ok {
+			vdi.removeRef("VBDs", vbdRef)
+		}
+		s.remove(vbdRef)
+	}
+	if parent, ok := s.objects[vm.str("snapshot_of")]; ok {
+		parent.removeRef("snapshots", ref)
+	}
+	s.remove(ref)
+	return "", nil
+}
+
+// vdiDestroy removes the VDI and the VBDs that point to it, unless one of
+// them has it attached.
+func (s *Simulator) vdiDestroy(_ string, params []any) (any, error) {
+	ref, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	vdi, err := s.get("VDI", ref)
+	if err != nil {
+		return nil, err
+	}
+	vbds := vdi.refs("VBDs")
+	for _, vbdRef := range vbds {
+		if s.objects[vbdRef].bool("currently_attached") {
+			return nil, Failure{"VDI_IN_USE", ref, "destroy"}
+		}
+	}
+	for _, vbdRef := range vbds {
+		if vm, ok := s.objects[s.objects[vbdRef].str("VM")]; ok {
+			vm.removeRef("VBDs", vbdRef)
+		}
+		s.remove(vbdRef)
+	}
+	if parent, ok := s.objects[vdi.str("snapshot_of")]; ok {
+		parent.removeRef("snapshots", ref)
+	}
+	if sr, ok := s.objects[vdi.str("SR")]; ok {
+		sr.removeRef("VDIs", ref)
+	}
+	s.remove(ref)
+	return "", nil
+}

@@ -1,0 +1,416 @@
+package simulator_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi/simulator"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// call sends one JSON-RPC request and returns its result, or the XAPI
+// error description.
+func call(t *testing.T, sim *simulator.Simulator, method string, params ...any) (json.RawMessage, []string) {
+	t.Helper()
+	if params == nil {
+		params = []any{}
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	require.NoError(t, err)
+	resp, err := http.Post(sim.URL+"/jsonrpc", "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var res struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Data []string `json:"data"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&res))
+	if res.Error != nil {
+		return nil, res.Error.Data
+	}
+	return res.Result, nil
+}
+
+// result calls method and decodes its result into a value of type T.
+func result[T any](t *testing.T, sim *simulator.Simulator, method string, params ...any) T {
+	t.Helper()
+	raw, failure := call(t, sim, method, params...)
+	require.Nil(t, failure, "%s failed", method)
+	var out T
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+// login opens a session, closed when the test ends.
+func login(t *testing.T, sim *simulator.Simulator) string {
+	t.Helper()
+	session := result[string](t, sim, "session.login_with_password", simulator.User, simulator.Password, "1.0", "test")
+	t.Cleanup(func() { call(t, sim, "session.logout", session) })
+	return session
+}
+
+func record(t *testing.T, sim *simulator.Simulator, session, class, ref string) map[string]any {
+	t.Helper()
+	return result[map[string]any](t, sim, class+".get_record", session, ref)
+}
+
+func TestSessions(t *testing.T) {
+	sim := simulator.New(t)
+
+	_, failure := call(t, sim, "session.login_with_password", simulator.User, "wrong")
+	assert.Equal(t, "SESSION_AUTHENTICATION_FAILED", failure[0])
+	assert.Zero(t, sim.Sessions())
+
+	session := result[string](t, sim, "session.login_with_password", simulator.User, simulator.Password)
+	assert.Equal(t, 1, sim.Sessions())
+	_, failure = call(t, sim, "session.logout", session)
+	require.Nil(t, failure)
+	assert.Zero(t, sim.Sessions())
+
+	_, failure = call(t, sim, "VM.get_all", session)
+	assert.Equal(t, []string{"SESSION_INVALID", session}, failure)
+}
+
+func TestErrors(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{Disks: []simulator.Disk{{}}})
+	session := login(t, sim)
+
+	for name, tc := range map[string]struct {
+		method string
+		params []any
+		want   []string
+	}{
+		"unknown method":   {"VM.frobnicate", []any{session}, []string{"MESSAGE_METHOD_UNKNOWN", "VM.frobnicate"}},
+		"unknown field":    {"VM.get_frobs", []any{session, vm.Ref}, []string{"MESSAGE_METHOD_UNKNOWN", "VM.get_frobs"}},
+		"param count":      {"VM.get_record", []any{session}, []string{"MESSAGE_PARAMETER_COUNT_MISMATCH", "VM.get_record", "2", "1"}},
+		"ref of a VDI":     {"VM.get_record", []any{session, vm.Disks[0].VDI.Ref}, []string{"HANDLE_INVALID", "VM", vm.Disks[0].VDI.Ref}},
+		"unknown uuid":     {"VM.get_by_uuid", []any{session, "nope"}, []string{"UUID_INVALID", "VM", "nope"}},
+		"uuid of a VDI":    {"VM.get_by_uuid", []any{session, vm.Disks[0].VDI.UUID}, []string{"UUID_INVALID", "VM", vm.Disks[0].VDI.UUID}},
+		"invalid session":  {"VM.get_record", []any{"OpaqueRef:nope", vm.Ref}, []string{"SESSION_INVALID", "OpaqueRef:nope"}},
+		"wrong param type": {"VM.get_record", []any{session, 42}, []string{"FIELD_TYPE_ERROR", "0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, failure := call(t, sim, tc.method, tc.params...)
+			assert.Equal(t, tc.want, failure)
+		})
+	}
+}
+
+func TestAccessors(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{
+		NameLabel: "web-01",
+		Record:    map[string]any{"VCPUs_max": 4, "tags": []string{"prod"}},
+	})
+	session := login(t, sim)
+
+	assert.Equal(t, vm.Ref, result[string](t, sim, "VM.get_by_uuid", session, vm.UUID))
+	assert.Equal(t, []string{vm.Ref}, result[[]string](t, sim, "VM.get_all", session))
+	assert.Equal(t, "web-01", result[string](t, sim, "VM.get_name_label", session, vm.Ref))
+
+	rec := record(t, sim, session, "VM", vm.Ref)
+	assert.Equal(t, vm.UUID, rec["uuid"])
+	assert.EqualValues(t, 4, rec["VCPUs_max"])
+	assert.Equal(t, []any{"prod"}, rec["tags"])
+	// Defaults fill what the test left out.
+	assert.Equal(t, "Running", rec["power_state"])
+	assert.Equal(t, false, rec["is_a_template"])
+	assert.Contains(t, rec, "NVRAM")
+
+	all := result[map[string]map[string]any](t, sim, "VM.get_all_records", session)
+	assert.Equal(t, map[string]map[string]any{vm.Ref: rec}, all)
+	assert.Equal(t, rec, sim.Record(vm.Ref))
+}
+
+// pool is a running VM with a disk, an ISO in a CD drive and an empty CD
+// drive.
+func pool(t *testing.T) (*simulator.Simulator, simulator.VMObjects) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{
+		Disks: []simulator.Disk{{NameLabel: "root", Contents: []byte("disk")}},
+		CDs:   []simulator.CD{{}, {Empty: true}},
+	})
+	return sim, vm
+}
+
+func TestVMSnapshot(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+
+	snapRef := result[string](t, sim, "VM.snapshot", session, vm.Ref, "backup")
+
+	assert.Equal(t, []string{snapRef}, sim.SnapshotsOf(vm.Ref))
+	snap := record(t, sim, session, "VM", snapRef)
+	assert.Equal(t, "backup", snap["name_label"])
+	assert.Equal(t, true, snap["is_a_snapshot"])
+	assert.Equal(t, vm.Ref, snap["snapshot_of"])
+	assert.Equal(t, "Halted", snap["power_state"])
+	assert.NotEqual(t, vm.UUID, snap["uuid"])
+
+	vbds := snap["VBDs"].([]any)
+	require.Len(t, vbds, 3)
+	byDevice := map[string]map[string]any{}
+	for _, ref := range vbds {
+		vbd := record(t, sim, session, "VBD", ref.(string))
+		assert.Equal(t, snapRef, vbd["VM"])
+		assert.Equal(t, false, vbd["currently_attached"])
+		byDevice[vbd["userdevice"].(string)] = vbd
+	}
+
+	// The disk is copied, linked to its source.
+	diskRef := byDevice["0"]["VDI"].(string)
+	assert.NotEqual(t, vm.Disks[0].VDI.Ref, diskRef)
+	disk := record(t, sim, session, "VDI", diskRef)
+	assert.Equal(t, true, disk["is_a_snapshot"])
+	assert.Equal(t, vm.Disks[0].VDI.Ref, disk["snapshot_of"])
+	assert.Equal(t, "root", disk["name_label"])
+	assert.Equal(t, []string{diskRef}, sim.SnapshotsOf(vm.Disks[0].VDI.Ref))
+	assert.Contains(t, sim.Record(sim.LocalSR.Ref)["VDIs"], diskRef)
+
+	// The ISO is shared, the empty drive stays empty.
+	assert.Equal(t, vm.CDs[0].VDI.Ref, byDevice["1"]["VDI"])
+	assert.Equal(t, simulator.NullRef, byDevice["2"]["VDI"])
+}
+
+func TestVMSnapshotNotAllowed(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{Record: map[string]any{"allowed_operations": []string{"clean_shutdown"}}})
+	session := login(t, sim)
+
+	_, failure := call(t, sim, "VM.snapshot", session, vm.Ref, "backup")
+	assert.Equal(t, "OPERATION_NOT_ALLOWED", failure[0])
+	assert.Empty(t, sim.SnapshotsOf(vm.Ref))
+}
+
+func TestVMDestroyLeavesDisks(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+	snapRef := result[string](t, sim, "VM.snapshot", session, vm.Ref, "backup")
+	snapVDI := sim.SnapshotsOf(vm.Disks[0].VDI.Ref)[0]
+
+	_, failure := call(t, sim, "VM.destroy", session, snapRef)
+	require.Nil(t, failure)
+
+	assert.False(t, sim.Exists(snapRef))
+	assert.Empty(t, sim.SnapshotsOf(vm.Ref))
+	assert.True(t, sim.Exists(snapVDI))
+	assert.Empty(t, sim.Record(snapVDI)["VBDs"])
+	assert.Len(t, sim.Refs("VBD"), 3, "the VM's own drives")
+}
+
+func TestVMDestroyRefusesRunningVM(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+
+	_, failure := call(t, sim, "VM.destroy", session, vm.Ref)
+	assert.Equal(t, []string{"VM_BAD_POWER_STATE", vm.Ref, "halted", "running"}, failure)
+	assert.True(t, sim.Exists(vm.Ref))
+}
+
+func TestVDIDestroy(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+	snapRef := result[string](t, sim, "VM.snapshot", session, vm.Ref, "backup")
+	snapVDI := sim.SnapshotsOf(vm.Disks[0].VDI.Ref)[0]
+
+	_, failure := call(t, sim, "VDI.destroy", session, snapVDI)
+	require.Nil(t, failure)
+
+	assert.False(t, sim.Exists(snapVDI))
+	assert.Empty(t, sim.SnapshotsOf(vm.Disks[0].VDI.Ref))
+	assert.NotContains(t, sim.Record(sim.LocalSR.Ref)["VDIs"], snapVDI)
+	assert.Len(t, sim.Record(snapRef)["VBDs"], 2, "the CD drives")
+}
+
+func TestVDIDestroyRefusesAttachedDisk(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+
+	_, failure := call(t, sim, "VDI.destroy", session, vm.Disks[0].VDI.Ref)
+	assert.Equal(t, []string{"VDI_IN_USE", vm.Disks[0].VDI.Ref, "destroy"}, failure)
+	assert.True(t, sim.Exists(vm.Disks[0].VDI.Ref))
+}
+
+func export(t *testing.T, sim *simulator.Simulator, session, vdi, format string) (int, string) {
+	t.Helper()
+	q := url.Values{"session_id": {session}, "vdi": {vdi}, "format": {format}}
+	resp, err := http.Get(sim.URL + "/export_raw_vdi?" + q.Encode())
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(body)
+}
+
+func TestExportRawVDI(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{Disks: []simulator.Disk{{Contents: []byte("disk"), Size: 8}}})
+	session := login(t, sim)
+	disk := vm.Disks[0].VDI
+
+	for name, tc := range map[string]struct {
+		session, vdi, format string
+		status               int
+		body                 string
+	}{
+		"by uuid":        {session, disk.UUID, "raw", http.StatusOK, "disk\x00\x00\x00\x00"},
+		"by ref":         {session, disk.Ref, "raw", http.StatusOK, "disk\x00\x00\x00\x00"},
+		"bad session":    {"OpaqueRef:nope", disk.UUID, "raw", http.StatusUnauthorized, ""},
+		"unknown vdi":    {session, "nope", "raw", http.StatusNotFound, ""},
+		"unknown format": {session, disk.UUID, "vmdk", http.StatusBadRequest, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, body := export(t, sim, tc.session, tc.vdi, tc.format)
+			assert.Equal(t, tc.status, status)
+			if tc.status == http.StatusOK {
+				assert.Equal(t, tc.body, body)
+			}
+		})
+	}
+	assert.Contains(t, sim.CallsTo("export_raw_vdi"), []any{disk.UUID})
+}
+
+func TestFail(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{})
+	session := login(t, sim)
+	sim.Fail("VM.get_record", 2, "BUSY", "x")
+
+	for range 2 {
+		_, failure := call(t, sim, "VM.get_record", session, vm.Ref)
+		assert.Equal(t, []string{"BUSY", "x"}, failure)
+	}
+	_, failure := call(t, sim, "VM.get_record", session, vm.Ref)
+	assert.Nil(t, failure)
+	assert.Len(t, sim.CallsTo("VM.get_record"), 3)
+}
+
+func TestFailAlways(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+	sim.Fail("VM.get_all", simulator.Always, "BUSY")
+
+	for range 3 {
+		_, failure := call(t, sim, "VM.get_all", session)
+		assert.Equal(t, []string{"BUSY"}, failure)
+	}
+}
+
+func TestIntercept(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+
+	var snapshots []string
+	sim.Intercept("VM.snapshot", func(params []any, next simulator.Handler) (any, error) {
+		assert.Equal(t, []any{vm.Ref, "backup"}, params, "params leave the session out")
+		ref, err := next(params)
+		snapshots = append(snapshots, ref.(string))
+		// The simulator is not locked: interceptors may change the pool.
+		sim.Update(ref.(string), map[string]any{"name_label": "renamed"})
+		return ref, err
+	})
+
+	ref := result[string](t, sim, "VM.snapshot", session, vm.Ref, "backup")
+	assert.Equal(t, []string{ref}, snapshots)
+	assert.Equal(t, "renamed", sim.Record(ref)["name_label"])
+}
+
+func TestInterceptUnimplementedMethod(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+	sim.Intercept("pool.get_all", func(params []any, next simulator.Handler) (any, error) {
+		return []string{"OpaqueRef:pool"}, nil
+	})
+
+	assert.Equal(t, []string{"OpaqueRef:pool"}, result[[]string](t, sim, "pool.get_all", session))
+}
+
+func TestInterceptHTTP(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+	sim.InterceptHTTP("export_raw_vdi", func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Query().Get("vdi") == vm.Disks[0].VDI.UUID {
+			http.Error(w, "VDI_IN_USE", http.StatusInternalServerError)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+
+	status, _ := export(t, sim, session, vm.Disks[0].VDI.UUID, "raw")
+	assert.Equal(t, http.StatusInternalServerError, status)
+	status, _ = export(t, sim, session, vm.CDs[0].VDI.UUID, "raw")
+	assert.Equal(t, http.StatusOK, status)
+}
+
+// tb records what the simulator reports at cleanup.
+type tb struct {
+	testing.TB
+	cleanups []func()
+	errors   []string
+}
+
+func (t *tb) Cleanup(f func()) { t.cleanups = append(t.cleanups, f) }
+func (t *tb) Errorf(format string, args ...any) {
+	t.errors = append(t.errors, fmt.Sprintf(format, args...))
+}
+func (t *tb) Helper() {}
+
+func (t *tb) end() {
+	for i := len(t.cleanups) - 1; i >= 0; i-- {
+		t.cleanups[i]()
+	}
+}
+
+func TestLeakedSessionFailsTest(t *testing.T) {
+	for name, logout := range map[string]bool{"leaked": false, "closed": true} {
+		t.Run(name, func(t *testing.T) {
+			fake := &tb{TB: t}
+			sim := simulator.New(fake)
+			session := result[string](t, sim, "session.login_with_password", simulator.User, simulator.Password)
+			if logout {
+				call(t, sim, "session.logout", session)
+			}
+			fake.end()
+			assert.Equal(t, !logout, len(fake.errors) > 0, fake.errors)
+		})
+	}
+}
+
+// The xapi client and the simulator agree on the wire format.
+func TestXAPIClient(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{Record: map[string]any{"VCPUs_max": 4}})
+	ctx := context.Background()
+
+	c, err := xapi.New(xapi.Config{URL: sim.URL, User: simulator.User, Password: simulator.Password, AllowHTTP: true})
+	require.NoError(t, err)
+	require.NoError(t, c.Login(ctx))
+
+	var rec struct {
+		UUID      string     `json:"uuid"`
+		VCPUsMax  xapi.Int64 `json:"VCPUs_max"`
+		Snapshots []string   `json:"snapshots"`
+	}
+	require.NoError(t, c.Call(ctx, "VM.get_record", &rec, vm.Ref))
+	assert.Equal(t, vm.UUID, rec.UUID)
+	assert.EqualValues(t, 4, rec.VCPUsMax)
+
+	err = c.Call(ctx, "VM.get_record", &rec, "OpaqueRef:nope")
+	assert.True(t, xapi.IsCode(err, xapi.CodeHandleInvalid), err)
+
+	require.NoError(t, c.Logout(ctx))
+	assert.Zero(t, sim.Sessions())
+}

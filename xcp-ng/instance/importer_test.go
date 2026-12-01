@@ -2,218 +2,47 @@ package instance_test
 
 import (
 	"context"
-	"encoding/json"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integrations/xcp-ng/instance"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi/simulator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-type call struct {
-	method string
-	params []any // without the session ref
-}
-
-// handler answers one XAPI method: a result, or the XAPI error description
-// ["CODE", "param", ...] when errDesc is set.
-type handler func(params []any) (result any, errDesc []string)
-
-// fakeXAPI accepts root/secret, answers methods from handlers and records
-// every call. Methods without a handler return "". GET /export_raw_vdi is
-// recorded as "export_raw_vdi" and answered by export.
-type fakeXAPI struct {
-	*httptest.Server
-	mu       sync.Mutex
-	calls    []call
-	handlers map[string]handler
-	export   func(w http.ResponseWriter, vdiUUID string)
-}
-
-func newFakeXAPI(t *testing.T) *fakeXAPI {
-	t.Helper()
-	f := &fakeXAPI{handlers: map[string]handler{}}
-	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/export_raw_vdi" {
-			q := r.URL.Query()
-			if q.Get("session_id") != "OpaqueRef:session" || q.Get("format") != "raw" {
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			f.record(call{method: "export_raw_vdi", params: []any{q.Get("vdi")}})
-			f.mu.Lock()
-			export := f.export
-			f.mu.Unlock()
-			export(w, q.Get("vdi"))
-			return
-		}
-		var req struct {
-			Method string `json:"method"`
-			Params []any  `json:"params"`
-			ID     uint64 `json:"id"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
-		if req.Method == "session.login_with_password" {
-			f.record(call{method: req.Method})
-			if req.Params[0] == "root" && req.Params[1] == "secret" {
-				resp["result"] = "OpaqueRef:session"
-			} else {
-				resp["error"] = xapiError("SESSION_AUTHENTICATION_FAILED")
-			}
-			_ = json.NewEncoder(w).Encode(resp)
-			return
-		}
-
-		params := req.Params[1:]
-		f.record(call{method: req.Method, params: params})
-		f.mu.Lock()
-		h := f.handlers[req.Method]
-		f.mu.Unlock()
-		resp["result"] = ""
-		if h != nil {
-			result, errDesc := h(params)
-			if errDesc != nil {
-				delete(resp, "result")
-				resp["error"] = xapiError(errDesc...)
-			} else {
-				resp["result"] = result
-			}
-		}
-		_ = json.NewEncoder(w).Encode(resp)
-	}))
-	t.Cleanup(f.Close)
-	return f
-}
-
-func xapiError(desc ...string) map[string]any {
-	return map[string]any{"code": 1, "message": desc[0], "data": desc}
-}
-
-func (f *fakeXAPI) record(c call) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, c)
-}
-
-func (f *fakeXAPI) handle(method string, h handler) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.handlers[method] = h
-}
-
-func (f *fakeXAPI) exports(export func(w http.ResponseWriter, vdiUUID string)) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.export = export
-}
-
-func (f *fakeXAPI) returns(method string, result any) {
-	f.handle(method, func([]any) (any, []string) { return result, nil })
-}
-
-func (f *fakeXAPI) called() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	methods := make([]string, len(f.calls))
-	for i, c := range f.calls {
-		methods[i] = c.method
-	}
-	return methods
-}
-
-// paramsOf returns the params of every call to method, in order.
-func (f *fakeXAPI) paramsOf(method string) [][]any {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out [][]any
-	for _, c := range f.calls {
-		if c.method == method {
-			out = append(out, c.params)
-		}
-	}
-	return out
-}
-
-func (f *fakeXAPI) params(password string) map[string]string {
+func params(sim *simulator.Simulator, vmUUID, password string) map[string]string {
 	return map[string]string{
 		"location":      "xcp-ng-instance://" + vmUUID,
-		"xapi_url":      f.URL,
-		"xapi_username": "root",
+		"xapi_url":      sim.URL,
+		"xapi_username": simulator.User,
 		"xapi_password": password,
 		"insecure":      "true",
 	}
 }
 
-// diskContents is what the snapshot's disk holds.
+// diskContents is what the VM's disk holds.
 const diskContents = "raw disk contents"
 
-// snapshottableVM sets up a VM whose snapshot has a disk in slot 0, a CD and
-// an empty CD drive.
-func snapshottableVM(f *fakeXAPI) {
-	f.returns("VM.get_by_uuid", "OpaqueRef:vm")
-	f.handle("VM.get_record", func(params []any) (any, []string) {
-		switch params[0] {
-		case "OpaqueRef:vm":
-			return map[string]any{"uuid": vmUUID, "allowed_operations": []string{"snapshot"}}, nil
-		case "OpaqueRef:snap":
-			return map[string]any{
-				"uuid":          "snap-uuid",
-				"name_label":    "Plakar-Backup-x",
-				"is_a_snapshot": true,
-				"VBDs":          []string{"OpaqueRef:vbd-disk", "OpaqueRef:vbd-cd", "OpaqueRef:vbd-empty"},
-			}, nil
-		}
-		return nil, []string{"HANDLE_INVALID", "VM", params[0].(string)}
-	})
-	f.returns("VM.snapshot", "OpaqueRef:snap")
-	f.handle("VBD.get_record", func(params []any) (any, []string) {
-		switch params[0] {
-		case "OpaqueRef:vbd-disk":
-			return map[string]any{"type": "Disk", "VDI": "OpaqueRef:vdi-disk", "userdevice": "0"}, nil
-		case "OpaqueRef:vbd-cd":
-			return map[string]any{"type": "CD", "VDI": "OpaqueRef:vdi-iso", "userdevice": "3"}, nil
-		default:
-			return map[string]any{"type": "CD", "VDI": "OpaqueRef:NULL", "userdevice": "4"}, nil
-		}
-	})
-	f.handle("VDI.get_record", func(params []any) (any, []string) {
-		switch params[0] {
-		case "OpaqueRef:vdi-disk":
-			return map[string]any{
-				"uuid": "vdi-disk-uuid", "virtual_size": len(diskContents),
-				"SR": "OpaqueRef:sr", "snapshot_of": "OpaqueRef:vdi-source",
-				"sm_config": map[string]string{"vhd-parent": "parent-uuid"},
-			}, nil
-		case "OpaqueRef:vdi-source":
-			return map[string]any{"uuid": "vdi-source-uuid", "name_label": "root"}, nil
-		}
-		return nil, []string{"HANDLE_INVALID", "VDI", params[0].(string)}
-	})
-	f.returns("SR.get_record", map[string]any{"uuid": "sr-uuid", "type": "ext"})
-	f.exports(func(w http.ResponseWriter, vdiUUID string) {
-		if vdiUUID != "vdi-disk-uuid" {
-			http.NotFound(w, nil)
-			return
-		}
-		_, _ = io.WriteString(w, diskContents)
+// snapshottableVM adds a running VM with a disk in slot 0, an ISO in a CD
+// drive and an empty CD drive.
+func snapshottableVM(sim *simulator.Simulator) simulator.VMObjects {
+	return sim.AddVM(simulator.VM{
+		Disks: []simulator.Disk{{
+			NameLabel: "root",
+			Contents:  []byte(diskContents),
+			Record:    map[string]any{"sm_config": map[string]string{"vhd-parent": "parent-uuid"}},
+		}},
+		CDs: []simulator.CD{{}, {Empty: true}},
 	})
 }
 
-func newImporter(t *testing.T, f *fakeXAPI) integration.Importer {
+func newImporter(t *testing.T, sim *simulator.Simulator, vmUUID string) integration.Importer {
 	t.Helper()
-	imp, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng-instance", f.params("secret"))
+	imp, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng-instance", params(sim, vmUUID, simulator.Password))
 	require.NoError(t, err)
 	return imp
 }
@@ -248,163 +77,173 @@ func runImportWith(imp integration.Importer, consume func(*integration.Record) (
 	return got, err
 }
 
+// called returns the methods called, in order.
+func called(sim *simulator.Simulator) []string {
+	var methods []string
+	for _, c := range sim.Calls() {
+		methods = append(methods, c.Method)
+	}
+	return methods
+}
+
+// snapshotOf returns the one snapshot of the VM.
+func snapshotOf(t *testing.T, sim *simulator.Simulator, vm simulator.VMObjects) string {
+	t.Helper()
+	snaps := sim.SnapshotsOf(vm.Ref)
+	require.Len(t, snaps, 1)
+	return snaps[0]
+}
+
 func TestNewImporterLogsInAndCloseLogsOut(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeXAPI(t)
+	sim := simulator.New(t)
 
-	imp, err := instance.NewImporter(ctx, &integration.Options{}, "xcp-ng-instance", f.params("secret"))
+	imp, err := instance.NewImporter(ctx, &integration.Options{}, "xcp-ng-instance", params(sim, vmUUID, simulator.Password))
 	require.NoError(t, err)
 	assert.Equal(t, vmUUID, imp.Origin())
+	assert.Equal(t, 1, sim.Sessions())
 	require.NoError(t, imp.Close(ctx))
 
-	assert.Equal(t, []string{"session.login_with_password", "session.logout"}, f.called())
+	assert.Equal(t, []string{"session.login_with_password", "session.logout"}, called(sim))
+	assert.Zero(t, sim.Sessions())
 }
 
 func TestNewImporterRejectsBadCredentials(t *testing.T) {
-	f := newFakeXAPI(t)
-	_, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng-instance", f.params("wrong"))
+	sim := simulator.New(t)
+	_, err := instance.NewImporter(context.Background(), &integration.Options{}, "xcp-ng-instance", params(sim, vmUUID, "wrong"))
 	assert.Error(t, err)
 }
 
 func TestImportSnapshotsAndCloseDestroysSnapshot(t *testing.T) {
-	f := newFakeXAPI(t)
-	snapshottableVM(f)
-	imp := newImporter(t, f)
+	sim := simulator.New(t)
+	vm := snapshottableVM(sim)
+	imp := newImporter(t, sim, vm.UUID)
 
-	_, _ = runImport(imp)
+	_, err := runImport(imp)
+	require.NoError(t, err)
+	snap := snapshotOf(t, sim, vm)
+	assert.True(t, strings.HasPrefix(sim.Record(snap)["name_label"].(string), instance.SnapshotPrefix), sim.Record(snap)["name_label"])
+
 	require.NoError(t, imp.Close(context.Background()))
 
-	assert.Equal(t, [][]any{{vmUUID}}, f.paramsOf("VM.get_by_uuid"))
-	snaps := f.paramsOf("VM.snapshot")
-	require.Len(t, snaps, 1)
-	assert.Equal(t, "OpaqueRef:vm", snaps[0][0])
-	assert.True(t, strings.HasPrefix(snaps[0][1].(string), instance.SnapshotPrefix), snaps[0][1])
-
-	// Only the snapshot's disk goes, never the ISO behind its CD drive.
-	assert.Equal(t, [][]any{{"OpaqueRef:vdi-disk"}}, f.paramsOf("VDI.destroy"))
-	assert.Equal(t, [][]any{{"OpaqueRef:snap"}}, f.paramsOf("VM.destroy"))
-	called := f.called()
-	assert.Less(t, slices.Index(called, "VDI.destroy"), slices.Index(called, "VM.destroy"), called)
-	assert.Equal(t, "session.logout", called[len(called)-1])
+	assert.False(t, sim.Exists(snap))
+	assert.Empty(t, sim.SnapshotsOf(vm.Ref))
+	// Only the snapshot's disk goes, never the VM's own disk or the ISO
+	// behind its CD drive.
+	assert.ElementsMatch(t, vm.VDIRefs(), sim.Refs("VDI"))
+	calls := called(sim)
+	assert.Less(t, slices.Index(calls, "VDI.destroy"), slices.Index(calls, "VM.destroy"), calls)
+	assert.Equal(t, "session.logout", calls[len(calls)-1])
 }
 
 func TestImportRefusesVMThatCannotBeSnapshotted(t *testing.T) {
 	for name, record := range map[string]map[string]any{
-		"template":    {"is_a_template": true, "allowed_operations": []string{"snapshot"}},
-		"snapshot":    {"is_a_snapshot": true, "allowed_operations": []string{"snapshot"}},
-		"dom0":        {"is_control_domain": true, "allowed_operations": []string{"snapshot"}},
+		"template":    {"is_a_template": true},
+		"snapshot":    {"is_a_snapshot": true},
+		"dom0":        {"is_control_domain": true},
 		"not allowed": {"allowed_operations": []string{"clean_shutdown"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFakeXAPI(t)
-			f.returns("VM.get_by_uuid", "OpaqueRef:vm")
-			f.returns("VM.get_record", record)
-			imp := newImporter(t, f)
+			sim := simulator.New(t)
+			vm := sim.AddVM(simulator.VM{Record: record})
+			imp := newImporter(t, sim, vm.UUID)
 
 			_, err := runImport(imp)
 			require.Error(t, err)
 			require.NoError(t, imp.Close(context.Background()))
 
-			assert.Empty(t, f.paramsOf("VM.snapshot"))
-			assert.Empty(t, f.paramsOf("VM.destroy"))
+			assert.Empty(t, sim.CallsTo("VM.snapshot"))
+			assert.Equal(t, []string{vm.Ref}, sim.Refs("VM"))
 		})
 	}
 }
 
 func TestImportFailsOnUnknownVM(t *testing.T) {
-	f := newFakeXAPI(t)
-	f.handle("VM.get_by_uuid", func([]any) (any, []string) { return nil, []string{"UUID_INVALID", "VM", vmUUID} })
-	imp := newImporter(t, f)
+	sim := simulator.New(t)
+	imp := newImporter(t, sim, vmUUID)
 
 	_, err := runImport(imp)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "UUID_INVALID")
-	assert.Empty(t, f.paramsOf("VM.snapshot"))
+	require.NoError(t, imp.Close(context.Background()))
+	assert.Empty(t, sim.CallsTo("VM.snapshot"))
 }
 
 func TestCloseRetriesDestroy(t *testing.T) {
 	instance.SetRetryDelay(t, 0)
-	f := newFakeXAPI(t)
-	snapshottableVM(f)
-	var mu sync.Mutex
-	failures := 2
-	f.handle("VDI.destroy", func([]any) (any, []string) {
-		mu.Lock()
-		defer mu.Unlock()
-		if failures > 0 {
-			failures--
-			return nil, []string{"VDI_IN_USE", "OpaqueRef:vdi-disk", "destroy"}
-		}
-		return "", nil
-	})
-	imp := newImporter(t, f)
+	sim := simulator.New(t)
+	vm := snapshottableVM(sim)
+	sim.Fail("VDI.destroy", 2, "VDI_IN_USE", "OpaqueRef:vdi", "destroy")
+	imp := newImporter(t, sim, vm.UUID)
 
 	_, _ = runImport(imp)
 	require.NoError(t, imp.Close(context.Background()))
 
-	assert.Len(t, f.paramsOf("VDI.destroy"), 3)
-	assert.Equal(t, [][]any{{"OpaqueRef:snap"}}, f.paramsOf("VM.destroy"))
+	assert.Len(t, sim.CallsTo("VDI.destroy"), 3)
+	assert.Empty(t, sim.SnapshotsOf(vm.Ref))
+	assert.ElementsMatch(t, vm.VDIRefs(), sim.Refs("VDI"))
 }
 
 func TestCloseKeepsSnapshotWhenDiskCannotBeDestroyed(t *testing.T) {
 	instance.SetRetryDelay(t, 0)
-	f := newFakeXAPI(t)
-	snapshottableVM(f)
-	f.handle("VDI.destroy", func([]any) (any, []string) {
-		return nil, []string{"VDI_IN_USE", "OpaqueRef:vdi-disk", "destroy"}
-	})
-	imp := newImporter(t, f)
+	sim := simulator.New(t)
+	vm := snapshottableVM(sim)
+	sim.Fail("VDI.destroy", simulator.Always, "VDI_IN_USE", "OpaqueRef:vdi", "destroy")
+	imp := newImporter(t, sim, vm.UUID)
 
 	_, _ = runImport(imp)
 	// A snapshot we could not remove does not fail the backup.
 	require.NoError(t, imp.Close(context.Background()))
 
-	assert.Len(t, f.paramsOf("VDI.destroy"), 3)
+	assert.Len(t, sim.CallsTo("VDI.destroy"), 3)
 	// The VM record stays so the leftover disk can still be found.
-	assert.Empty(t, f.paramsOf("VM.destroy"))
-	called := f.called()
-	assert.Equal(t, "session.logout", called[len(called)-1])
+	assert.Empty(t, sim.CallsTo("VM.destroy"))
+	assert.Len(t, sim.SnapshotsOf(vm.Ref), 1)
+	assert.Len(t, sim.SnapshotsOf(vm.Disks[0].VDI.Ref), 1)
+	calls := called(sim)
+	assert.Equal(t, "session.logout", calls[len(calls)-1])
 }
 
 func TestCloseIgnoresFailingVMDestroy(t *testing.T) {
 	instance.SetRetryDelay(t, 0)
-	f := newFakeXAPI(t)
-	snapshottableVM(f)
-	f.handle("VM.destroy", func([]any) (any, []string) {
-		return nil, []string{"OPERATION_NOT_ALLOWED", "busy"}
-	})
-	imp := newImporter(t, f)
+	sim := simulator.New(t)
+	vm := snapshottableVM(sim)
+	sim.Fail("VM.destroy", simulator.Always, "OPERATION_NOT_ALLOWED", "busy")
+	imp := newImporter(t, sim, vm.UUID)
 
 	_, _ = runImport(imp)
 	require.NoError(t, imp.Close(context.Background()))
 
-	assert.Equal(t, [][]any{{"OpaqueRef:vdi-disk"}}, f.paramsOf("VDI.destroy"))
-	assert.Len(t, f.paramsOf("VM.destroy"), 3)
+	assert.Len(t, sim.CallsTo("VDI.destroy"), 1)
+	assert.Len(t, sim.CallsTo("VM.destroy"), 3)
+	assert.Empty(t, sim.SnapshotsOf(vm.Disks[0].VDI.Ref))
+	assert.Len(t, sim.SnapshotsOf(vm.Ref), 1)
 }
 
 func TestCloseDestroysSnapshotWithCancelledContext(t *testing.T) {
-	f := newFakeXAPI(t)
-	snapshottableVM(f)
-	imp := newImporter(t, f)
+	sim := simulator.New(t)
+	vm := snapshottableVM(sim)
+	imp := newImporter(t, sim, vm.UUID)
 	_, _ = runImport(imp)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.NoError(t, imp.Close(ctx))
 
-	assert.Equal(t, [][]any{{"OpaqueRef:snap"}}, f.paramsOf("VM.destroy"))
+	assert.Empty(t, sim.SnapshotsOf(vm.Ref))
 }
 
 func TestCloseRefusesToDestroyWhatIsNotASnapshot(t *testing.T) {
-	f := newFakeXAPI(t)
-	snapshottableVM(f)
+	sim := simulator.New(t)
+	vm := snapshottableVM(sim)
 	// VM.snapshot answers with the VM itself.
-	f.returns("VM.snapshot", "OpaqueRef:vm")
-	imp := newImporter(t, f)
+	sim.Intercept("VM.snapshot", func([]any, simulator.Handler) (any, error) { return vm.Ref, nil })
+	imp := newImporter(t, sim, vm.UUID)
 
 	_, _ = runImport(imp)
 	require.NoError(t, imp.Close(context.Background()))
 
-	assert.Empty(t, f.paramsOf("VM.destroy"))
-	assert.Empty(t, f.paramsOf("VDI.destroy"))
+	assert.Empty(t, sim.CallsTo("VM.destroy"))
+	assert.Empty(t, sim.CallsTo("VDI.destroy"))
+	assert.True(t, sim.Exists(vm.Ref))
 }
