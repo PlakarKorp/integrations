@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/transfer"
@@ -77,7 +76,7 @@ func TestExportRawVDIRejectsWrongSize(t *testing.T) {
 
 			rc, err := h.ExportRawVDI(context.Background(), "vdi-uuid", size)
 			require.NoError(t, err)
-			defer rc.Close()
+			defer func() { _ = rc.Close() }()
 			_, err = io.ReadAll(rc)
 
 			require.ErrorIs(t, err, transfer.ErrSizeMismatch)
@@ -103,7 +102,7 @@ func TestExportRawVDIKeepsSessionOutOfErrors(t *testing.T) {
 	_, err := transfer.NewHTTP(endpoint{base: srv.URL}).ExportRawVDI(context.Background(), "vdi-uuid", 10)
 
 	require.Error(t, err)
-	require.False(t, strings.Contains(err.Error(), session), err.Error())
+	require.NotContains(t, err.Error(), session)
 }
 
 func TestExportRawVDIStopsWithContext(t *testing.T) {
@@ -116,7 +115,7 @@ func TestExportRawVDIStopsWithContext(t *testing.T) {
 
 	rc, err := h.ExportRawVDI(ctx, "vdi-uuid", 1<<20)
 	require.NoError(t, err)
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	buf := make([]byte, 5)
 	_, err = io.ReadFull(rc, buf)
 	require.NoError(t, err)
