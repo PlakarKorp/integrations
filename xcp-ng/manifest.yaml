@@ -1,6 +1,6 @@
 name: xcp-ng
 display_name: XCP-ng
-description: XCP-ng inventory through the Xen Orchestra REST API.
+description: XCP-ng VM backup through XAPI and inventory through the Xen Orchestra REST API.
 homepage: https://github.com/PlakarKorp/integration-xcp-ng/tree/main/xcp-ng
 license: ISC
 api_version: v1.1.0
@@ -9,4 +9,9 @@ connectors:
     executable: xcp-ng-inventory
     validator: ./inventory/schema.json
     protocols: [xcp-ng]
+    class: compute
+  - type: importer
+    executable: xcp-ng-importer
+    validator: ./instance/schema.json
+    protocols: [xcp-ng-instance]
     class: compute

@@ -1,6 +1,6 @@
 // Package xapi is a JSON-RPC client for the XenAPI (XAPI) of an XCP-ng pool
 // master. It owns the session: Login opens it, Call adds it to every request,
-// and Logout closes it. Typed calls per XAPI class live in package client.
+// and Logout closes it. Typed calls per XAPI class live in package xenapi.
 package xapi
 
 import (

@@ -1,7 +1,7 @@
-// Package client exposes XAPI classes as typed services on top of an
+// Package xenapi exposes XAPI classes as typed services on top of an
 // *xapi.Client. Method names follow XAPI (get_record -> GetRecord), so the
 // XAPI docs map 1:1 to the code.
-package client
+package xenapi
 
 import "context"
 
