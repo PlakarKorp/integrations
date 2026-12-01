@@ -17,6 +17,14 @@ func (s VDIService) Destroy(ctx context.Context, vdi VDIRef) error {
 
 // VDIRecord holds the VDI.get_record fields we use.
 type VDIRecord struct {
-	UUID        string     `json:"uuid"`
-	VirtualSize xapi.Int64 `json:"virtual_size"`
+	UUID                string            `json:"uuid"`
+	NameLabel           string            `json:"name_label"`
+	Type                string            `json:"type"`
+	VirtualSize         xapi.Int64        `json:"virtual_size"`
+	PhysicalUtilisation xapi.Int64        `json:"physical_utilisation"`
+	Location            string            `json:"location"`
+	SMConfig            map[string]string `json:"sm_config"`
+	SR                  SRRef             `json:"SR"`
+	// SnapshotOf is the VDI this one is a snapshot of.
+	SnapshotOf VDIRef `json:"snapshot_of"`
 }

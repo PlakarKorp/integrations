@@ -77,7 +77,7 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 	}
 	for _, d := range disks {
 		if err := imp.backupDisk(ctx, records, d); err != nil {
-			return nil, fmt.Errorf("vm %s: disk %s: %w", imp.serverID, d.vbd.Userdevice, err)
+			return nil, fmt.Errorf("vm %s: disk %s: %w", imp.serverID, d.VBD.Userdevice, err)
 		}
 	}
 	return nil, nil //nolint:nilnil // no import metadata

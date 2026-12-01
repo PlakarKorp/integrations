@@ -188,7 +188,20 @@ func snapshottableVM(f *fakeXAPI) {
 			return map[string]any{"type": "CD", "VDI": "OpaqueRef:NULL", "userdevice": "4"}, nil
 		}
 	})
-	f.returns("VDI.get_record", map[string]any{"uuid": "vdi-disk-uuid", "virtual_size": len(diskContents)})
+	f.handle("VDI.get_record", func(params []any) (any, []string) {
+		switch params[0] {
+		case "OpaqueRef:vdi-disk":
+			return map[string]any{
+				"uuid": "vdi-disk-uuid", "virtual_size": len(diskContents),
+				"SR": "OpaqueRef:sr", "snapshot_of": "OpaqueRef:vdi-source",
+				"sm_config": map[string]string{"vhd-parent": "parent-uuid"},
+			}, nil
+		case "OpaqueRef:vdi-source":
+			return map[string]any{"uuid": "vdi-source-uuid", "name_label": "root"}, nil
+		}
+		return nil, []string{"HANDLE_INVALID", "VDI", params[0].(string)}
+	})
+	f.returns("SR.get_record", map[string]any{"uuid": "sr-uuid", "type": "ext"})
 	f.exports(func(w http.ResponseWriter, vdiUUID string) {
 		if vdiUUID != "vdi-disk-uuid" {
 			http.NotFound(w, nil)
