@@ -24,7 +24,7 @@ const (
 	// once the disks are in place.
 	vmConfigPath = "/.vm-config.json"
 	// vmMetadataPath holds the metadata-only XVA of the VM.
-	vmMetadataPath = "/.vm-metadata.xva"
+	vmMetadataPath = "/.vm-metadata-export.xva"
 )
 
 type Importer struct {

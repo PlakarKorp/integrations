@@ -23,8 +23,8 @@ func TestImportStoresMetadataXVA(t *testing.T) {
 	snapUUID := sim.Record(snapshotOf(t, sim, vm))["uuid"].(string)
 	require.NoError(t, imp.Close(context.Background()))
 
-	require.Contains(t, got, "/.vm-metadata.xva")
-	tr := tar.NewReader(strings.NewReader(got["/.vm-metadata.xva"]))
+	require.Contains(t, got, "/.vm-metadata-export.xva")
+	tr := tar.NewReader(strings.NewReader(got["/.vm-metadata-export.xva"]))
 	hdr, err := tr.Next()
 	require.NoError(t, err)
 	assert.Equal(t, "ova.xml", hdr.Name)
@@ -65,7 +65,7 @@ func TestImportFailsWhenMetadataCannotBeExported(t *testing.T) {
 			require.ErrorContains(t, err, "export metadata")
 			require.NoError(t, imp.Close(context.Background()))
 
-			assert.NotContains(t, got, "/.vm-metadata.xva")
+			assert.NotContains(t, got, "/.vm-metadata-export.xva")
 			assert.Empty(t, sim.CallsTo("export_raw_vdi"))
 			assert.Empty(t, sim.SnapshotsOf(vm.Ref))
 		})
