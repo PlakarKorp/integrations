@@ -96,7 +96,11 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 	return meta, nil
 }
 
+// Ping checks that the VM to back up exists.
 func (imp *Importer) Ping(ctx context.Context) error {
+	if _, err := imp.api.VM.GetByUUID(ctx, imp.serverID); err != nil {
+		return fmt.Errorf("find vm %s: %w", imp.serverID, err)
+	}
 	return nil
 }
 
