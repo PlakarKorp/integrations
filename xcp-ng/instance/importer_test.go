@@ -114,6 +114,32 @@ func TestNewImporterRejectsBadCredentials(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestPing(t *testing.T) {
+	sim := simulator.New(t)
+	vm := snapshottableVM(sim)
+
+	for name, tc := range map[string]struct {
+		uuid    string
+		wantErr bool
+	}{
+		"known vm":   {uuid: vm.UUID},
+		"unknown vm": {uuid: vmUUID, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			imp := newImporter(t, sim, tc.uuid)
+			t.Cleanup(func() { _ = imp.Close(context.Background()) })
+
+			err := imp.Ping(context.Background())
+			if tc.wantErr {
+				require.ErrorContains(t, err, "UUID_INVALID")
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Empty(t, sim.CallsTo("VM.snapshot"))
+		})
+	}
+}
+
 func TestImportSnapshotsAndCloseDestroysSnapshot(t *testing.T) {
 	sim := simulator.New(t)
 	vm := snapshottableVM(sim)

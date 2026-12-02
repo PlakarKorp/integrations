@@ -125,7 +125,11 @@ func fileRecord(pathname string, data []byte) *integration.Record {
 	}
 }
 
+// Ping checks that the VM to back up exists.
 func (imp *Importer) Ping(ctx context.Context) error {
+	if _, err := imp.api.VM.GetByUUID(ctx, imp.serverID); err != nil {
+		return fmt.Errorf("find vm %s: %w", imp.serverID, err)
+	}
 	return nil
 }
 
