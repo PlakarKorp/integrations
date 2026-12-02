@@ -1,10 +1,10 @@
 # XAPI simulator
 
 An in-memory XCP-ng pool master for tests. It speaks XAPI JSON-RPC and the
-`export_raw_vdi` handler, keeps the pool's objects in memory and applies
-XAPI's semantics to them. A test describes the starting pool, runs the code,
-and asserts on the state left behind. Faults are injected on top of the real
-behaviour, not instead of it.
+`export_raw_vdi` and `export_metadata` handlers, keeps the pool's objects in
+memory and applies XAPI's semantics to them. A test describes the starting
+pool, runs the code, and asserts on the state left behind. Faults are
+injected on top of the real behaviour, not instead of it.
 
 ## Usage
 
@@ -79,6 +79,7 @@ intercepted too, to stub it until it lands.
 | `VM.destroy` | removes the VM and its VBDs, leaves VDIs. `VM_BAD_POWER_STATE` unless halted or suspended |
 | `VDI.destroy` | removes the VDI and its VBDs. `VDI_IN_USE` if one is attached |
 | `GET /export_raw_vdi` | `vdi` by uuid or ref, `format=raw`; contents then zeros up to `virtual_size`, without `Content-Length`. 401 bad session, 404 other format, 500 unknown VDI |
+| `GET /export_metadata` | `uuid` of a VM; a tar holding `ova.xml` (XML-RPC) with the VM, its snapshots unless `export_snapshots=false`, their VBDs, VDIs and SRs. Objects keep their refs as ids, VIFs are left out. 401 bad session, 500 unknown VM. Not captured from a real pool yet |
 
 Only what our code calls is implemented. New methods land with the feature
 that needs them, in `methods.go`.
