@@ -131,9 +131,9 @@ func TestPing(t *testing.T) {
 
 			err := imp.Ping(context.Background())
 			if tc.wantErr {
-				assert.ErrorContains(t, err, "UUID_INVALID")
+				require.ErrorContains(t, err, "UUID_INVALID")
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 			assert.Empty(t, sim.CallsTo("VM.snapshot"))
 		})
