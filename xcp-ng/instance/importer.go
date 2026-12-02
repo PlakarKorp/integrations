@@ -23,6 +23,8 @@ const (
 	// vmConfigPath holds the VM's full record, for what a restore applies
 	// once the disks are in place.
 	vmConfigPath = "/.vm-config.json"
+	// vmMetadataPath holds the metadata-only XVA of the VM.
+	vmMetadataPath = "/.vm-metadata.xva"
 )
 
 type Importer struct {
@@ -97,6 +99,13 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 	if err := sendRecord(ctx, records, fileRecord(vmConfigPath, config)); err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	xva, err := vmMetadata(ctx, imp.transfer, imp.serverID)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	if err := sendRecord(ctx, records, fileRecord(vmMetadataPath, xva)); err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 	for _, d := range disks {

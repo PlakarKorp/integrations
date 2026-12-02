@@ -36,24 +36,44 @@ var ErrSizeMismatch = errors.New("export size does not match the disk size")
 // ErrSizeMismatch unless it delivers exactly size bytes, so an export cut
 // short is not taken for a whole disk.
 func (h *HTTP) ExportRawVDI(ctx context.Context, vdiUUID string, size int64) (io.ReadCloser, error) {
-	u, err := h.ep.TransferURL("export_raw_vdi", url.Values{"vdi": {vdiUUID}, "format": {"raw"}})
+	body, err := h.get(ctx, "export_raw_vdi", url.Values{"vdi": {vdiUUID}, "format": {"raw"}})
 	if err != nil {
 		return nil, fmt.Errorf("export vdi %s: %w", vdiUUID, err)
 	}
+	return &sizedReader{body: body, remaining: size}, nil
+}
+
+// ExportMetadata streams a metadata-only XVA of the VM: a tar holding
+// ova.xml with the records of the VM and its VBDs, VIFs and VDIs, without
+// disk contents. Snapshots of the VM are left out.
+func (h *HTTP) ExportMetadata(ctx context.Context, vmUUID string) (io.ReadCloser, error) {
+	body, err := h.get(ctx, "export_metadata", url.Values{"uuid": {vmUUID}, "export_snapshots": {"false"}})
+	if err != nil {
+		return nil, fmt.Errorf("export metadata of vm %s: %w", vmUUID, err)
+	}
+	return body, nil
+}
+
+// get sends a GET to the transfer handler and returns the body of a 200.
+func (h *HTTP) get(ctx context.Context, path string, query url.Values) (io.ReadCloser, error) {
+	u, err := h.ep.TransferURL(path, query)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("export vdi %s: %w", vdiUUID, redact(err))
+		return nil, redact(err)
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("export vdi %s: %w", vdiUUID, redact(err))
+		return nil, redact(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("export vdi %s: HTTP %d: %s", vdiUUID, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
-	return &sizedReader{body: resp.Body, remaining: size}, nil
+	return resp.Body, nil
 }
 
 // redact drops the URL, which carries the session ref, from a request

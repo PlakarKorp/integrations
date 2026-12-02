@@ -124,3 +124,48 @@ func TestExportRawVDIStopsWithContext(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestExportMetadata(t *testing.T) {
+	var got *http.Request
+	h := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		_, _ = io.WriteString(w, "xva")
+	})
+
+	rc, err := h.ExportMetadata(context.Background(), "vm-uuid")
+	require.NoError(t, err)
+	data, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+
+	require.Equal(t, "xva", string(data))
+	require.Equal(t, http.MethodGet, got.Method)
+	require.Equal(t, "/export_metadata", got.URL.Path)
+	// Snapshots are left out: our own would be in it.
+	require.Equal(t, url.Values{
+		"uuid":             {"vm-uuid"},
+		"export_snapshots": {"false"},
+		"session_id":       {session},
+	}, got.URL.Query())
+}
+
+func TestExportMetadataFailsOnHTTPError(t *testing.T) {
+	h := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "VM_BAD_POWER_STATE", http.StatusInternalServerError)
+	})
+
+	_, err := h.ExportMetadata(context.Background(), "vm-uuid")
+
+	require.ErrorContains(t, err, "HTTP 500")
+	require.ErrorContains(t, err, "VM_BAD_POWER_STATE")
+}
+
+func TestExportMetadataKeepsSessionOutOfErrors(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+
+	_, err := transfer.NewHTTP(endpoint{base: srv.URL}).ExportMetadata(context.Background(), "vm-uuid")
+
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), session)
+}
