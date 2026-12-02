@@ -177,7 +177,7 @@ func (s *Simulator) buildVDI(fields, overrides map[string]any, contents []byte) 
 	if vdi.str("location") == "" {
 		vdi.fields["location"] = vdi.str("uuid")
 	}
-	vdi.contents = contents
+	vdi.contents = append([]byte(nil), contents...)
 	if sr, ok := s.objects[vdi.str("SR")]; ok {
 		sr.appendRef("VDIs", ref)
 	}
