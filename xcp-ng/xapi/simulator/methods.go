@@ -10,7 +10,7 @@ import (
 // vmSnapshot follows xapi_vm_snapshot.ml: the snapshot is a halted copy of
 // the VM's config; each disk gets a new VDI linked to its source by
 // snapshot_of, CD drives keep pointing to the same ISO, and empty drives stay
-// empty.
+// empty. VIFs are copied onto the same networks, with the same MAC.
 func (s *Simulator) vmSnapshot(_ string, params []any) (any, error) {
 	vmRef, err := stringParam(params, 0)
 	if err != nil {
@@ -63,6 +63,14 @@ func (s *Simulator) vmSnapshot(_ string, params []any) (any, error) {
 		}
 		s.link(s.add("VBD", vbdFields))
 	}
+
+	for _, vifRef := range vm.refs("VIFs") {
+		vifFields := s.objects[vifRef].record()
+		vifFields["uuid"] = newUUID()
+		vifFields["VM"] = snapRef
+		vifFields["currently_attached"] = false
+		s.linkVIF(s.add("VIF", vifFields))
+	}
 	return snapRef, nil
 }
 
@@ -87,8 +95,8 @@ func (s *Simulator) snapshotVDI(srcRef string, src *object, now string) string {
 	return ref
 }
 
-// vmDestroy removes the VM and its VBDs. VDIs stay: XAPI leaves disks to
-// VDI.destroy.
+// vmDestroy removes the VM, its VBDs and its VIFs. VDIs stay: XAPI leaves
+// disks to VDI.destroy.
 func (s *Simulator) vmDestroy(_ string, params []any) (any, error) {
 	ref, err := stringParam(params, 0)
 	if err != nil {
@@ -106,6 +114,12 @@ func (s *Simulator) vmDestroy(_ string, params []any) (any, error) {
 			vdi.removeRef("VBDs", vbdRef)
 		}
 		s.remove(vbdRef)
+	}
+	for _, vifRef := range vm.refs("VIFs") {
+		if network, ok := s.objects[s.objects[vifRef].str("network")]; ok {
+			network.removeRef("VIFs", vifRef)
+		}
+		s.remove(vifRef)
 	}
 	if parent, ok := s.objects[vm.str("snapshot_of")]; ok {
 		parent.removeRef("snapshots", ref)

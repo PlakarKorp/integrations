@@ -24,10 +24,13 @@ assert.Empty(t, sim.SnapshotsOf(vm.Ref))                // snapshot VM gone
 assert.ElementsMatch(t, vm.VDIRefs(), sim.Refs("VDI")) // snapshot disk gone, own disk and ISO kept
 ```
 
-`New` starts with a local `ext` SR and an ISO SR. `AddVM` fills every field
-from the defaults in `defaults.go`, then applies `VM.Record` (raw fields:
-`is_a_template`, `power_state`, `allowed_operations`, `platform`, ...).
-`Disk.Record` and `Disk.VBDRecord` do the same for the VDI and VBD. Refs are
+`New` starts with a local `ext` SR, an ISO SR and an untagged network,
+`sim.Network`, with a PIF. `AddNetwork` adds others, VLAN-tagged or internal
+(no PIF). `AddVM` fills every field from the defaults in `defaults.go`, then
+applies `VM.Record` (raw fields: `is_a_template`, `power_state`,
+`allowed_operations`, `platform`, ...). `Disk.Record`, `Disk.VBDRecord` and
+`VIF.Record` do the same for the VDI, VBD and VIF. A VIF without a MAC gets a
+random one, on `sim.Network` unless it names another. Refs are
 random `OpaqueRef:<uuid>`: take them from what the builders return.
 
 ## Faults
@@ -74,9 +77,9 @@ intercepted too, to stub it until it lands.
 | param not a string | `INTERNAL_ERROR` |
 | ref of another class, or gone | `HANDLE_INVALID [class, ref]` |
 | `get_by_uuid` miss | `UUID_INVALID [class, uuid]` |
-| `<class>.get_record`, `get_by_uuid`, `get_all`, `get_all_records`, `get_<field>` | VM, VBD, VDI, SR |
-| `VM.snapshot` | halted copy with `is_a_snapshot`, `is_a_template`, `snapshot_of`, `snapshot_time`, `snapshot_info`. Drives keep their `device`. Disks get a new VDI with `snapshot_of` set, sharing contents; CDs keep their ISO; empty drives stay empty. `OPERATION_NOT_ALLOWED` without `snapshot` in `allowed_operations` |
-| `VM.destroy` | removes the VM and its VBDs, leaves VDIs. `VM_BAD_POWER_STATE` unless halted or suspended |
+| `<class>.get_record`, `get_by_uuid`, `get_all`, `get_all_records`, `get_<field>` | VM, VBD, VDI, SR, VIF, network, PIF |
+| `VM.snapshot` | halted copy with `is_a_snapshot`, `is_a_template`, `snapshot_of`, `snapshot_time`, `snapshot_info`. Drives keep their `device`. Disks get a new VDI with `snapshot_of` set, sharing contents; CDs keep their ISO; empty drives stay empty. VIFs are copied with their MAC and network. `OPERATION_NOT_ALLOWED` without `snapshot` in `allowed_operations` |
+| `VM.destroy` | removes the VM, its VBDs and VIFs, leaves VDIs. `VM_BAD_POWER_STATE` unless halted or suspended |
 | `VDI.destroy` | removes the VDI and its VBDs. `VDI_IN_USE` if one is attached |
 | `GET /export_raw_vdi` | `vdi` by uuid or ref, `format=raw`; contents then zeros up to `virtual_size`, without `Content-Length`. 401 bad session, 404 other format, 500 unknown VDI |
 | `GET /export_metadata` | `uuid` of a VM; a tar holding `ova.xml` (XML-RPC) with the VM, its snapshots unless `export_snapshots=false`, their VBDs, VDIs and SRs. Objects keep their refs as ids, VIFs are left out. 401 bad session, 500 unknown VM. Not captured from a real pool yet |
@@ -93,8 +96,9 @@ fail when the simulator drifts from it: a default field XCP-ng does not
 have or of another type, an error, a status or a snapshot field that
 differs.
 
-To capture again, against a VM with a disk and an ISO in a CD drive (it is
-snapshotted twice, both snapshots are destroyed):
+To capture again, against a VM with a disk, an ISO in a CD drive and a VIF
+on a network with a PIF (it is snapshotted twice, both snapshots are
+destroyed):
 
 ```sh
 XAPI_URL=https://pool-master XAPI_USERNAME=root XAPI_PASSWORD=... \
@@ -102,11 +106,14 @@ XAPI_VM=<vm-uuid> XAPI_INSECURE=true \
 go test -tags capture -run TestCapture ./xapi/simulator
 ```
 
-Values tied to the host (NVRAM, disk serial, MAC seed, CPU flags,
+Values tied to the host (NVRAM, disk serial, MACs, MAC seed, CPU flags,
 `snapshot_metadata`) are scrubbed.
 
-Not modelled yet: VIFs (XAPI copies them into a snapshot and `VM.destroy`
-removes them), and the few seconds a pool keeps a VDI in use after an export
+The VIF, network and PIF records are not captured yet: their defaults are
+written from the XAPI docs, and `TestDefaultsMatchCapture` skips them until
+the next capture.
+
+Not modelled yet: the few seconds a pool keeps a VDI in use after an export
 of it is cut short (`VDI.destroy` answers `VDI_IN_USE` meanwhile).
 
 ## Next

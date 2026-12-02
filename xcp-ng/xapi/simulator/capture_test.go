@@ -9,8 +9,8 @@ package simulator_test
 //	XAPI_VM=<vm-uuid> XAPI_INSECURE=true \
 //	go test -tags capture -run TestCapture ./xapi/simulator
 //
-// XAPI_VM must be a VM that allows snapshots, with a disk and an ISO in a CD
-// drive. The capture snapshots it twice and destroys both snapshots; the VM
+// XAPI_VM must be a VM that allows snapshots, with a disk, an ISO in a CD
+// drive and a VIF on a network with a PIF. The capture snapshots it twice and destroys both snapshots; the VM
 // itself is only read.
 
 import (
@@ -155,6 +155,13 @@ func TestCapture(t *testing.T) {
 	for _, key := range []string{recDiskVBD, recCDVBD} {
 		require.Contains(t, records, key, "XAPI_VM needs a disk and an ISO in a CD drive")
 	}
+	vifs := byDevice(p, strs(records[recVM]["VIFs"]))
+	require.NotEmpty(t, vifs, "XAPI_VM needs a VIF")
+	records[recVIF] = p.record("VIF", vifs[0])
+	records[recNetwork] = p.record("network", records[recVIF]["network"].(string))
+	pifs := strs(records[recNetwork]["PIFs"])
+	require.NotEmpty(t, pifs, "XAPI_VM's first VIF needs a network with a PIF")
+	records[recPIF] = p.record("PIF", pifs[0])
 	scrub(records)
 	write("records.json", records)
 
@@ -173,6 +180,9 @@ func TestCapture(t *testing.T) {
 			snapDiskVDI, snapDiskVBD = vbd["VDI"].(string), vbdRef
 			snap[recDiskVDI] = p.record("VDI", snapDiskVDI)
 		}
+	}
+	if vifs := byDevice(p, strs(snap[recVM]["VIFs"])); len(vifs) > 0 {
+		snap[recVIF] = p.record("VIF", vifs[0])
 	}
 	scrub(snap)
 	write("snapshot.json", snap)
@@ -236,6 +246,19 @@ func byUserdevice(p *realPool, vbds []string) []string {
 	return vbds
 }
 
+// byDevice sorts VIF refs by slot, so the live VM and its snapshot capture
+// the same VIF.
+func byDevice(p *realPool, vifs []string) []string {
+	slot := map[string]int{}
+	for _, ref := range vifs {
+		var device string
+		require.NoError(p.t, json.Unmarshal(p.call("VIF.get_device", ref), &device))
+		slot[ref], _ = strconv.Atoi(device)
+	}
+	slices.SortFunc(vifs, func(a, b string) int { return slot[a] - slot[b] })
+	return vifs
+}
+
 // takeSnapshot snapshots the VM and destroys the snapshot when the test
 // ends, if it is still there.
 func takeSnapshot(p *realPool, vmRef string) string {
@@ -274,12 +297,15 @@ func destroyVDI(p *realPool, ref string) {
 }
 
 // scrub replaces values tied to the capturing host: firmware variables,
-// the disk serial, the MAC seed and the CPU it booted on. A snapshot's
+// the disk serial, MACs and the CPU it booted on. A snapshot's
 // snapshot_metadata repeats them all in one blob.
 func scrub(records map[string]map[string]any) {
 	for _, rec := range records {
 		if _, ok := rec["snapshot_metadata"]; ok {
 			rec["snapshot_metadata"] = "scrubbed"
+		}
+		if _, ok := rec["MAC"]; ok {
+			rec["MAC"] = "scrubbed"
 		}
 		for _, field := range []string{"NVRAM", "last_boot_CPU_flags"} {
 			if m, ok := rec[field].(map[string]any); ok {
