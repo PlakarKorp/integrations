@@ -17,11 +17,10 @@ type (
 	VDIRef          = Ref[VDIRecord]
 	SRRef           = Ref[SRRecord]
 	VIFRef          = Ref[VIFRecord]
+	NetworkRef      = Ref[NetworkRecord]
+	PIFRef          = Ref[PIFRecord]
 	GuestMetricsRef = Ref[GuestMetricsRecord]
 )
 
 // Fields land with their service.
-type (
-	VIFRecord          struct{}
-	GuestMetricsRecord struct{}
-)
+type GuestMetricsRecord struct{}

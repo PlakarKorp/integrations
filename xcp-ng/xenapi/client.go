@@ -15,6 +15,10 @@ type Client struct {
 	VBD VBDService
 	VDI VDIService
 	SR  SRService
+
+	VIF     VIFService
+	Network NetworkService
+	PIF     PIFService
 }
 
 func New(rpc RPC) *Client {
@@ -23,6 +27,10 @@ func New(rpc RPC) *Client {
 		VBD: VBDService{objects[VBDRecord]{rpc: rpc, class: "VBD"}},
 		VDI: VDIService{objects[VDIRecord]{rpc: rpc, class: "VDI"}},
 		SR:  SRService{objects[SRRecord]{rpc: rpc, class: "SR"}},
+
+		VIF:     VIFService{objects[VIFRecord]{rpc: rpc, class: "VIF"}},
+		Network: NetworkService{objects[NetworkRecord]{rpc: rpc, class: "network"}},
+		PIF:     PIFService{objects[PIFRecord]{rpc: rpc, class: "PIF"}},
 	}
 }
 
