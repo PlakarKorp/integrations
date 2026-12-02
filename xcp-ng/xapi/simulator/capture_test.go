@@ -198,6 +198,13 @@ func TestCapture(t *testing.T) {
 			vdis = append(vdis, vbd["VDI"].(string))
 		}
 	}
+	for _, ref := range vdis {
+		t.Cleanup(func() {
+			if p.exists("VDI", ref) {
+				destroyVDI(p, ref)
+			}
+		})
+	}
 	p.call("VM.destroy", snapRef)
 	obs.VMDestroyRemovesVBDs = !slices.ContainsFunc(vbds, func(r string) bool { return p.exists("VBD", r) })
 	obs.VMDestroyKeepsVDIs = !slices.ContainsFunc(vdis, func(r string) bool { return !p.exists("VDI", r) })
