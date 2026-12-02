@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xoa"
+	"github.com/PlakarKorp/integrations/xcp-ng/xoa"
 	"github.com/stretchr/testify/require"
 )
 

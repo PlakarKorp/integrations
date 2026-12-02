@@ -7,9 +7,9 @@ import (
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/transfer"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xapi"
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/transfer"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 )
 
 const protocolName = "xcp-ng-instance"
@@ -65,22 +65,35 @@ func (imp *Importer) Flags() location.Flags { return location.FLAG_STREAM }
 func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Record, results <-chan *integration.Result) (map[string]string, error) {
 	defer close(records)
 
-	snap, err := snapshot(ctx, imp.api, imp.serverID)
+	vmSnap, err := snapshot(ctx, imp.api, imp.serverID)
 	if err != nil {
 		return nil, err
 	}
-	imp.snapshot = snap
+	imp.snapshot = vmSnap.Ref
 
-	disks, err := snapshotDisks(ctx, imp.api, snap)
+	meta, err := importMetadata(vmSnap)
 	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+
+	disks, err := snapshotDisks(ctx, imp.api, vmSnap.Ref)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+
+	config, err := vmConfigRecord(vmSnap)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	if err := sendRecord(ctx, records, config); err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 	for _, d := range disks {
 		if err := imp.backupDisk(ctx, records, d); err != nil {
-			return nil, fmt.Errorf("vm %s: disk %s: %w", imp.serverID, d.vbd.Userdevice, err)
+			return nil, fmt.Errorf("vm %s: disk %s: %w", imp.serverID, d.VBD.Userdevice, err)
 		}
 	}
-	return nil, nil //nolint:nilnil // no import metadata
+	return meta, nil
 }
 
 func (imp *Importer) Ping(ctx context.Context) error {

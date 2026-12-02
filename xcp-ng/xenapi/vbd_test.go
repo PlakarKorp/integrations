@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/xenapi"
+	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -15,6 +15,10 @@ func TestVBDGetRecord(t *testing.T) {
   "VDI": "OpaqueRef:vdi-1",
   "type": "Disk",
   "userdevice": "1",
+  "bootable": true,
+  "mode": "RW",
+  "unpluggable": true,
+  "other_config": {"owner": "true"},
   "unknown_field": "ignored"
 }`}
 
@@ -28,4 +32,8 @@ func TestVBDGetRecord(t *testing.T) {
 	require.Equal(t, xenapi.VDIRef("OpaqueRef:vdi-1"), vbd.VDI)
 	require.Equal(t, xenapi.VBDTypeDisk, vbd.Type)
 	require.Equal(t, "1", vbd.Userdevice)
+	require.True(t, vbd.Bootable)
+	require.Equal(t, "RW", vbd.Mode)
+	require.True(t, vbd.Unpluggable)
+	require.Equal(t, map[string]string{"owner": "true"}, vbd.OtherConfig)
 }

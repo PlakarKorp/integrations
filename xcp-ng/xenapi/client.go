@@ -14,6 +14,7 @@ type Client struct {
 	VM  VMService
 	VBD VBDService
 	VDI VDIService
+	SR  SRService
 }
 
 func New(rpc RPC) *Client {
@@ -21,6 +22,7 @@ func New(rpc RPC) *Client {
 		VM:  VMService{objects[VMRecord]{rpc: rpc, class: "VM"}},
 		VBD: VBDService{objects[VBDRecord]{rpc: rpc, class: "VBD"}},
 		VDI: VDIService{objects[VDIRecord]{rpc: rpc, class: "VDI"}},
+		SR:  SRService{objects[SRRecord]{rpc: rpc, class: "SR"}},
 	}
 }
 

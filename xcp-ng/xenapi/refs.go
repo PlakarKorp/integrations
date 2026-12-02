@@ -15,6 +15,7 @@ type (
 	VMRef           = Ref[VMRecord]
 	VBDRef          = Ref[VBDRecord]
 	VDIRef          = Ref[VDIRecord]
+	SRRef           = Ref[SRRecord]
 	VIFRef          = Ref[VIFRecord]
 	GuestMetricsRef = Ref[GuestMetricsRecord]
 )

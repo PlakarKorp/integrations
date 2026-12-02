@@ -1,4 +1,4 @@
-module github.com/PlakarKorp/integration-xcp-ng/xcp-ng
+module github.com/PlakarKorp/integrations/xcp-ng
 
 go 1.27.3
 

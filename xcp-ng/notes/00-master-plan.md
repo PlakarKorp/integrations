@@ -56,16 +56,21 @@
         - **Record disk format**: Store information what file format the SR backing file is using (raw, vhd, qcow)
         - **Recored disk backup format**: Whether backup file is raw, qcow or vhd (results only to raw for MVP)
         - **Record disk transport**: What transport was used; for MVP resolves to `http`
-  - **Record server metadata** `.METADATA.json`
-      - **Record snapshot ID**: store VDI id for future reference
-      - **Record BIOS**: Save `HVM_boot_params.firmware` (bios or uefi), `platform.secureboot`, `bios_strings`, and `VM.NVRAM` for UEFI variables.
-      - **CPU and memory configuration**: Record `VCPUs_max`, `VCPUs_at_startup`, `memory_static_max`, `memory_dynamic_min`, `memory_dynamic_max`.
+  - **Record server metadata**: returned by `Import()` as `map[string]string`
+      - Only what a restore needs up front, as small flat values. Bulky or finalize-only data goes in `.vm-config.json`.
+      - Read from the source VM's record, fetched just before the snapshot. Consistency comes from how the snapshot was taken.
+      - **Record format version**: `version`, so the keys can change later.
+      - **Record VM ID**: the source VM uuid. The snapshot's uuid is not kept: the snapshot is destroyed after the backup, and its VDI uuids are in each disk's `.METADATA.json`.
+      - **Record firmware**: `HVM_boot_params.firmware` (bios or uefi) and `platform.secureboot`. Export refuses a firmware change before shutting the VM down.
+      - **CPU and memory configuration**: Record `VCPUs_max`, `VCPUs_at_startup`, `platform.cores-per-socket`, `memory_static_min`, `memory_static_max`, `memory_dynamic_min`, `memory_dynamic_max`.
       - **Record powerState**: Store `VM.power_state` as it was at snapshot time.
       - **Record consistency (quiesced, crash-consistent)**: Store a value, "consistency" unless guest-freeze step succeeded. For MVP this resolves to `crash-consistent`
         - Note: MVP will only be crash consistent
       - **Record tags**: same as inventory, snapshot `VM.tags` via XAPI
-  - **Record full VM Snapshot** `.vm-config.json`
-      - Serialize the full `VM.get_record` output (vCPUs, memory, VIFs, VBDs, platform, other_config, etc.) as a dedicated config file separate from `.METADATA.json`
+  - **Record full VM Snapshot** `/.vm-config.json`
+      - Serialize the source VM's `VM.get_record` output (vCPUs, memory, VIFs, VBDs, platform, `HVM_boot_params`, `bios_strings`, `NVRAM`, other_config, etc.) as a file. Same record as the server metadata.
+      - Carries what Export applies at finalize, so it may arrive in any order: Export holds it in memory until then. 
+      - `NVRAM` (UEFI variables, base64 per key) can be tens of KB: too large for the import metadata map, and only needed before first boot.
   - **Record VIF details**: MAC address, network reference, device position, MTU.
   - **Record XVA descriptor**: a metadata-only XVA (a tar holding `ova.xml` with the VM, VBD, VIF and VDI records, but no disk data) 
     - Received through `GET https://<host>/export_metadata?session_id=…&uuid=<vm-uuid>`
@@ -82,6 +87,7 @@
     - Auto shutdown VM for restore (default: true), when false it will error when VM is still on
     - Auto start on restore (default: false)
     - Delete replaced disks from datastore (SR)
+  - **Check the import metadata** before anything else: the VM uuid matches the target, the `version` is known, and the firmware (`bios`/`uefi`) matches the target VM. A mismatch fails the restore without changing the VM.
   - Shut down VM (when auto Shutdown VM is set to true)
   - On each stored Disk:
     - **Match disk topology**: TBD: Match on VDI UUID or use VMware approach, match on controller type, unit number or any equalivant in XCP
@@ -96,7 +102,7 @@
       - Secure boot: `platform["secureboot"]` and other relevant `platform` keys (e.g. `viridian`, `nx`, `device-model`) via `VM.add_to_platform` / `VM.remove_from_platform`. 
         - Update key by key instead of overwriting the whole map, changed might have been made
     - **BIOS strings**: `VM.set_bios_strings`. These may be write-once on some versions; skip them if they're identical, and treat a refusal as a warning, not a failure.
-    - **NVRAM (UEFI vars)**: It *must* be present before first boot
+    - **NVRAM (UEFI vars)**: from `.vm-config.json`, set with `VM.set_NVRAM`. It *must* be present before first boot; if `.vm-config.json` never arrived on a UEFI VM, fail rather than boot without it.
     - **NICs (VIFs)**: match backup VIFs to current VIFs by `device` position. If MAC, network or MTU differ, call `VIF.destroy` and then `VIF.create` with the saved `device`, `MAC`, `MTU`, `network` and `other_config`. 
       - Resolve the network by UUID; if it no longer exists in the pool, warn and skip that VIF instead of failing the restore. In-place restores usually have no VIF changes, so this should normally be a no-op.
     - **Identity/cosmetic (optional)**: `name_label`, `name_description` and `tags`. Put these behind a restore option; an operator may have renamed or retagged the VM on purpose since the backup.

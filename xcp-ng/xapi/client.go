@@ -297,21 +297,18 @@ func (c *Client) do(ctx context.Context, base *url.URL, method string, out any, 
 	return nil
 }
 
-// toError maps a JSON-RPC error to *Error. XAPI puts its error description,
-// ["CODE", "param", ...], in data and repeats the code in message.
+// toError maps a JSON-RPC error to *Error. XAPI sends the error code in
+// message and its params in data.
 func (e *rpcError) toError(method string) error {
-	var desc []string
+	code := e.Message
+	if code == "" {
+		code = fmt.Sprintf("JSONRPC_%d", e.Code)
+	}
+	var params []string
 	if len(e.Data) > 0 {
-		_ = json.Unmarshal(e.Data, &desc)
+		_ = json.Unmarshal(e.Data, &params)
 	}
-	if len(desc) == 0 {
-		code := e.Message
-		if code == "" {
-			code = fmt.Sprintf("JSONRPC_%d", e.Code)
-		}
-		return &Error{Method: method, Code: code}
-	}
-	return &Error{Method: method, Code: desc[0], Params: desc[1:]}
+	return &Error{Method: method, Code: code, Params: params}
 }
 
 // masterOf returns the pool master address carried by a HOST_IS_SLAVE error.

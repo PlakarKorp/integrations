@@ -1,0 +1,79 @@
+[
+  {
+    "name": "by uuid",
+    "query": {
+      "format": "raw",
+      "session_id": "\u003csession\u003e",
+      "vdi": "\u003cvdi-uuid\u003e"
+    },
+    "status": 200,
+    "content_length": false
+  },
+  {
+    "name": "by ref",
+    "query": {
+      "format": "raw",
+      "session_id": "\u003csession\u003e",
+      "vdi": "\u003cvdi\u003e"
+    },
+    "status": 200,
+    "content_length": false
+  },
+  {
+    "name": "no format",
+    "query": {
+      "session_id": "\u003csession\u003e",
+      "vdi": "\u003cvdi-uuid\u003e"
+    },
+    "status": 200,
+    "content_length": false
+  },
+  {
+    "name": "unknown format",
+    "query": {
+      "format": "bogus",
+      "session_id": "\u003csession\u003e",
+      "vdi": "\u003cvdi-uuid\u003e"
+    },
+    "status": 404,
+    "content_length": false
+  },
+  {
+    "name": "unknown session",
+    "query": {
+      "format": "raw",
+      "session_id": "OpaqueRef:bogus",
+      "vdi": "\u003cvdi-uuid\u003e"
+    },
+    "status": 401,
+    "content_length": true
+  },
+  {
+    "name": "no session",
+    "query": {
+      "format": "raw",
+      "vdi": "\u003cvdi-uuid\u003e"
+    },
+    "status": 401,
+    "content_length": true
+  },
+  {
+    "name": "unknown vdi",
+    "query": {
+      "format": "raw",
+      "session_id": "\u003csession\u003e",
+      "vdi": "00000000-0000-0000-0000-000000000000"
+    },
+    "status": 500,
+    "content_length": true
+  },
+  {
+    "name": "no vdi",
+    "query": {
+      "format": "raw",
+      "session_id": "\u003csession\u003e"
+    },
+    "status": 500,
+    "content_length": true
+  }
+]

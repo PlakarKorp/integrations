@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/PlakarKorp/integration-xcp-ng/xcp-ng/transfer"
+	"github.com/PlakarKorp/integrations/xcp-ng/transfer"
 	"github.com/stretchr/testify/require"
 )
 
