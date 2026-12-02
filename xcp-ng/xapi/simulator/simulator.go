@@ -34,6 +34,9 @@ type Simulator struct {
 	// LocalSR holds disks unless a Disk names another SR. ISOSR holds the
 	// ISOs behind CD drives.
 	LocalSR, ISOSR Object
+	// Network is the untagged network VIFs are on unless a VIF names
+	// another.
+	Network Object
 
 	t   testing.TB
 	srv *httptest.Server
@@ -47,7 +50,7 @@ type Simulator struct {
 	httpInterceptors map[string][]HTTPInterceptor
 }
 
-// New starts a simulator with a local SR and an ISO SR. It stops when the
+// New starts a simulator with a local SR, an ISO SR and an untagged network. It stops when the
 // test ends, and fails the test if a session is still open then: XAPI caps
 // sessions per user, so a leaked one is a bug.
 func New(t testing.TB) *Simulator {
@@ -62,6 +65,7 @@ func New(t testing.TB) *Simulator {
 	}
 	s.LocalSR = s.AddSR(SR{NameLabel: "Local storage", Type: "ext"})
 	s.ISOSR = s.AddSR(SR{NameLabel: "ISO library", Type: "iso", ContentType: "iso"})
+	s.Network = s.AddNetwork(Network{NameLabel: "Pool-wide network associated with eth0"}).Object
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /jsonrpc", s.serveRPC)
