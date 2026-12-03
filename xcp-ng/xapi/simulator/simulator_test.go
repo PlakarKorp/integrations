@@ -1,6 +1,7 @@
 package simulator_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -282,6 +283,56 @@ func TestExportRawVDI(t *testing.T) {
 		})
 	}
 	assert.Contains(t, sim.CallsTo("export_raw_vdi"), []any{disk.UUID})
+}
+
+// exportMetadata returns the status and, on 200, the ova.xml of the XVA.
+func exportMetadata(t *testing.T, sim *simulator.Simulator, q url.Values) (int, string) {
+	t.Helper()
+	resp, err := http.Get(sim.URL + "/export_metadata?" + q.Encode())
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, ""
+	}
+	tr := tar.NewReader(resp.Body)
+	hdr, err := tr.Next()
+	require.NoError(t, err)
+	require.Equal(t, "ova.xml", hdr.Name)
+	ova, err := io.ReadAll(tr)
+	require.NoError(t, err)
+	_, err = tr.Next()
+	require.ErrorIs(t, err, io.EOF, "ova.xml is the only entry")
+	return resp.StatusCode, string(ova)
+}
+
+func TestExportMetadata(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+	snap := result[string](t, sim, "VM.snapshot", session, vm.Ref, "snap")
+	snapUUID := sim.Record(snap)["uuid"].(string)
+
+	t.Run("without snapshots", func(t *testing.T) {
+		status, ova := exportMetadata(t, sim, url.Values{"session_id": {session}, "uuid": {vm.UUID}, "export_snapshots": {"false"}})
+		require.Equal(t, http.StatusOK, status)
+		assert.Contains(t, ova, "<value>"+vm.UUID+"</value>")
+		assert.Contains(t, ova, "<value>"+vm.Disks[0].VDI.UUID+"</value>")
+		assert.Contains(t, ova, "<value>"+sim.LocalSR.UUID+"</value>")
+		assert.NotContains(t, ova, snapUUID)
+	})
+	t.Run("with snapshots", func(t *testing.T) {
+		status, ova := exportMetadata(t, sim, url.Values{"session_id": {session}, "uuid": {vm.UUID}})
+		require.Equal(t, http.StatusOK, status)
+		assert.Contains(t, ova, "<value>"+snapUUID+"</value>")
+	})
+	t.Run("bad session", func(t *testing.T) {
+		status, _ := exportMetadata(t, sim, url.Values{"session_id": {"OpaqueRef:nope"}, "uuid": {vm.UUID}})
+		assert.Equal(t, http.StatusUnauthorized, status)
+	})
+	t.Run("unknown vm", func(t *testing.T) {
+		status, _ := exportMetadata(t, sim, url.Values{"session_id": {session}, "uuid": {"nope"}})
+		assert.Equal(t, http.StatusInternalServerError, status)
+	})
+	assert.Contains(t, sim.CallsTo("export_metadata"), []any{vm.UUID})
 }
 
 func TestFail(t *testing.T) {

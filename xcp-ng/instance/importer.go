@@ -1,9 +1,13 @@
 package instance
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log"
+	"path"
+	"time"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
@@ -13,6 +17,15 @@ import (
 )
 
 const protocolName = "xcp-ng-instance"
+
+// Files at the root of the backup, next to the disks in /block-storage.
+const (
+	// vmConfigPath holds the VM's full record, for what a restore applies
+	// once the disks are in place.
+	vmConfigPath = "/.vm-config.json"
+	// vmMetadataPath holds the metadata-only XVA of the VM.
+	vmMetadataPath = "/.vm-metadata-export.xva"
+)
 
 type Importer struct {
 	rpc      *xapi.Client
@@ -81,11 +94,18 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 
-	config, err := vmConfigRecord(vmSnap)
+	config, err := vmConfig(vmSnap)
 	if err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
-	if err := sendRecord(ctx, records, config); err != nil {
+	if err := sendRecord(ctx, records, fileRecord(vmConfigPath, config)); err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	xva, err := vmMetadata(ctx, imp.transfer, imp.serverID)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	if err := sendRecord(ctx, records, fileRecord(vmMetadataPath, xva)); err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 	for _, d := range disks {
@@ -94,6 +114,15 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 		}
 	}
 	return meta, nil
+}
+
+// fileRecord returns data as the file at pathname.
+func fileRecord(pathname string, data []byte) *integration.Record {
+	return &integration.Record{
+		Pathname: pathname,
+		FileInfo: integration.FileInfo{Lname: path.Base(pathname), Lsize: int64(len(data)), Lmode: 0o600, LmodTime: time.Now()},
+		Reader:   io.NopCloser(bytes.NewReader(data)),
+	}
 }
 
 // Ping checks that the VM to back up exists.

@@ -1,7 +1,6 @@
 package instance
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,12 +98,7 @@ func (imp *Importer) backupDisk(ctx context.Context, records chan<- *integration
 	if err != nil {
 		return fmt.Errorf("encode metadata: %w", err)
 	}
-	err = sendRecord(ctx, records, &integration.Record{
-		Pathname: path.Join(dir, ".METADATA.json"),
-		FileInfo: integration.FileInfo{Lname: ".METADATA.json", Lsize: int64(len(meta)), Lmode: 0o600, LmodTime: now},
-		Reader:   io.NopCloser(bytes.NewReader(meta)),
-	})
-	if err != nil {
+	if err := sendRecord(ctx, records, fileRecord(path.Join(dir, ".METADATA.json"), meta)); err != nil {
 		return err
 	}
 

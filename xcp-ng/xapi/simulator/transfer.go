@@ -1,10 +1,15 @@
 package simulator
 
 import (
+	"archive/tar"
 	"bytes"
+	"encoding/json"
+	"encoding/xml"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 )
 
 // HTTPInterceptor wraps a transfer handler. It may answer itself, e.g. with
@@ -12,7 +17,8 @@ import (
 // behaviour.
 type HTTPInterceptor func(w http.ResponseWriter, r *http.Request, next http.Handler)
 
-// InterceptHTTP wraps the transfer handler named name (export_raw_vdi).
+// InterceptHTTP wraps the transfer handler named name (export_raw_vdi,
+// export_metadata).
 // Interceptors registered later run first. They see requests whose session
 // is valid.
 func (s *Simulator) InterceptHTTP(name string, ic HTTPInterceptor) {
@@ -21,12 +27,12 @@ func (s *Simulator) InterceptHTTP(name string, ic HTTPInterceptor) {
 	s.httpInterceptors[name] = append(s.httpInterceptors[name], ic)
 }
 
-// serveTransfer records the request, checks its session, then runs the
-// interceptors and h.
-func (s *Simulator) serveTransfer(name string, h http.HandlerFunc) http.HandlerFunc {
+// serveTransfer records the request with the param naming its object,
+// checks its session, then runs the interceptors and h.
+func (s *Simulator) serveTransfer(name, param string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		s.record(name, []any{q.Get("vdi")})
+		s.record(name, []any{q.Get(param)})
 
 		s.mu.Lock()
 		valid := s.sessions[q.Get("session_id")]
@@ -80,6 +86,122 @@ func (s *Simulator) exportRawVDI(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	http.NewResponseController(w).Flush() //nolint:errcheck // best effort
 	_, _ = io.Copy(w, body)
+}
+
+// exportMetadata answers a metadata-only XVA of the VM named by uuid: a tar
+// holding ova.xml with the records of the VM, its snapshots unless
+// export_snapshots=false, their VBDs and the VDIs and SRs behind them.
+// Unlike XAPI, objects keep their refs as ids and VIFs are left out.
+func (s *Simulator) exportMetadata(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	withSnapshots := true
+	if v := q.Get("export_snapshots"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			http.Error(w, "bad export_snapshots "+v, http.StatusBadRequest)
+			return
+		}
+		withSnapshots = b
+	}
+
+	s.mu.Lock()
+	ova, err := s.ovaXML(q.Get("uuid"), withSnapshots)
+	s.mu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	tw := tar.NewWriter(w)
+	_ = tw.WriteHeader(&tar.Header{Name: "ova.xml", Mode: 0o644, Size: int64(len(ova))})
+	_, _ = tw.Write(ova)
+	_ = tw.Close()
+}
+
+// ovaXML encodes the export of the VM as XML-RPC, as XAPI writes ova.xml.
+// s.mu must be held.
+func (s *Simulator) ovaXML(vmUUID string, withSnapshots bool) ([]byte, error) {
+	vmRef, err := s.byUUID("VM", vmUUID)
+	if err != nil {
+		return nil, err
+	}
+	vms := []string{vmRef}
+	if withSnapshots {
+		vms = append(vms, s.objects[vmRef].refs("snapshots")...)
+	}
+
+	var refs []string
+	seen := map[string]bool{}
+	add := func(ref string) {
+		if _, ok := s.objects[ref]; ok && !seen[ref] {
+			seen[ref] = true
+			refs = append(refs, ref)
+		}
+	}
+	for _, vm := range vms {
+		add(vm)
+		for _, vbd := range s.objects[vm].refs("VBDs") {
+			add(vbd)
+			if vdi, ok := s.objects[s.objects[vbd].str("VDI")]; ok {
+				add(s.objects[vbd].str("VDI"))
+				add(vdi.str("SR"))
+			}
+		}
+	}
+
+	objects := make([]any, 0, len(refs))
+	for _, ref := range refs {
+		o := s.objects[ref]
+		fields := o.record()
+		if !withSnapshots && o.class == "VM" {
+			fields["snapshots"] = []any{}
+		}
+		objects = append(objects, map[string]any{"class": o.class, "id": ref, "snapshot": fields})
+	}
+	export := map[string]any{
+		"version": map[string]any{"export_vsn": "2", "product_brand": "XCP-ng", "product_version": "8.3.0"},
+		"objects": objects,
+	}
+
+	var buf bytes.Buffer
+	writeXMLRPC(&buf, export)
+	return buf.Bytes(), nil
+}
+
+// writeXMLRPC encodes v as an XML-RPC value. Numbers go as strings, as XAPI
+// sends int64 fields.
+func writeXMLRPC(buf *bytes.Buffer, v any) {
+	buf.WriteString("<value>")
+	switch v := v.(type) {
+	case bool:
+		if v {
+			buf.WriteString("<boolean>1</boolean>")
+		} else {
+			buf.WriteString("<boolean>0</boolean>")
+		}
+	case string:
+		_ = xml.EscapeText(buf, []byte(v))
+	case json.Number:
+		buf.WriteString(v.String())
+	case []any:
+		buf.WriteString("<array><data>")
+		for _, e := range v {
+			writeXMLRPC(buf, e)
+		}
+		buf.WriteString("</data></array>")
+	case map[string]any:
+		buf.WriteString("<struct>")
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			buf.WriteString("<member><name>")
+			_ = xml.EscapeText(buf, []byte(k))
+			buf.WriteString("</name>")
+			writeXMLRPC(buf, v[k])
+			buf.WriteString("</member>")
+		}
+		buf.WriteString("</struct>")
+	}
+	buf.WriteString("</value>")
 }
 
 type zeros struct{}
