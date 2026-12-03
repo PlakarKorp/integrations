@@ -110,62 +110,31 @@ Then, check out a fresh work tree as usual with the -p foo option:
 ## Releasing an integration
 
 When you're ready to finally release an integration, be it for the
-first time or as an update, the process is as follows.
+first time or as an update, the recommended way is the "Release
+Integration" GitHub Actions workflow.
 
-Let's assume you'd like to release the "foo" integration v1.1.0:
+First, make sure `VERSION` in the integration's Makefile is bumped and
+committed on the `integration/foo` branch.  Then, from the Actions tab
+(or with `gh`), run the workflow with:
 
-	$ cd path/to/foo/foo # dobule foo!
-	$ ed Makefile
-	... fix VERSION if needed
-	$ git commit -m 'bump version' Makefile # in case it was edited
-	$ make clean package install
-	$ plakar do stuff # test it one more time! ;-)
-	$ git tag -a foo/v1.1.0
-	... fill the release note, usually they are in the form:
-	foo v1.1.0
+* `integration`: the integration name, e.g. `foo`;
+* `version`: a strict SemVer tag with the `v` prefix, e.g. `v1.1.0`;
+* `commit` (optional): the commit to tag, which must be on
+  `integration/foo`.  Defaults to the tip of the branch;
+* `notes` (optional): release notes, added to the tag message after
+  the `Release foo/v1.1.0` line.  Ignored if the tag already exists.
 
-	* fixed foobaring of foos
-	* introduced the ability to bar'ing the baaz
-	* etc...
-	$ git push
-	$ git push --tags
+For example:
 
-Then, merge the stable release in main:
+	$ gh workflow run release.yml -f integration=foo -f version=v1.1.0
 
-	$ cd ../../integrations
-	$ git switch main
-	$ git merge foo/v1.1.0
-	$ git push
+The workflow creates and pushes the annotated tag `foo/v1.1.0`, then
+opens a `chore(release): foo/v1.1.0` pull request against `main` and
+rebase-merges it (as soon as the required checks pass.)  It is safe to
+re-run: if the tag already exists on `integration/foo` it's reused,
+and if it's already in `main` nothing is done.
 
-If using [got](https://gameoftrees.org):
-
-	$ cd path/to/foo
-	$ ed Makefile
-	... fix VERSION if needed
-	$ got commit -m 'bump version' Makefile # in case it was edited
-	$ make clean package install
-	$ plakar do stuff # test it one more time! ;-)
-	$ got tag foo/v1.1.0
-	... fill the release note, usually they are in the form:
-	foo v1.1.0
-
-	* fixed foobaring of foos
-	* introduced the ability to bar'ing the baaz
-	* etc...
-	$ got send -t v1.1.0
-
-In order to perform merges to the main branch separate a separate work tree
-is needed which contains the entire repository tree:
-
-	$ cd ~/w/pk  # workspace for plakar korp
-	$ got checkout -b main /git/integrations.git
-
-Then, merge the integration's release tag into the main branch:
-
-	$ cd integrations
-	$ got merge refs/tags/foo/v1.1.0 # got versions < 0.127 do not support merging of tags, try using the branch name integration/foo instead
-	$ got send
-
-Finally, don't forget to make a release on github with the changelog and
-update [hub.git](https://github.com/PlakarKorp/hub.git) by bumping the
-version there as well.
+Finally, the workflow does not make the GitHub release nor update
+[hub.git](https://github.com/PlakarKorp/hub.git), so don't forget to
+make a release on github with the changelog and bump the version in
+hub.git as well.
