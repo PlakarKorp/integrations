@@ -8,7 +8,7 @@ the standard way to share folders ("shares") across a LAN.
 
 This integration speaks **SMB2/3 directly over TCP** — it does not rely on a
 kernel mount or a system `smbclient`, and needs no root privileges. It uses the
-[hirochachacha/go-smb2](https://github.com/hirochachacha/go-smb2) library and
+[cloudsoda/go-smb2](https://github.com/cloudsoda/go-smb2) library and
 authenticates with NTLMv2.
 
 This integration allows:
