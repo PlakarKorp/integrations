@@ -15,3 +15,8 @@ connectors:
     validator: ./instance/schema.json
     protocols: [xcp-ng-instance]
     class: compute
+  - type: exporter
+    executable: xcp-ng-exporter
+    validator: ./plugin/exporter/schema.json
+    protocols: [xcp-ng-instance]
+    class: compute
