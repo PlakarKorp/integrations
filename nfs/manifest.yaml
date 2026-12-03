@@ -11,11 +11,14 @@ connectors:
   executable: nfsImporter
   protocols: [nfs]
   validator: ./importer/schema.json
+  class: file-storage
 - type: exporter
   executable: nfsExporter
   protocols: [nfs]
   validator: ./exporter/schema.json
+  class: file-storage
 - type: storage
   executable: nfsStorage
   protocols: [nfs]
   validator: ./storage/schema.json
+  class: file-storage
