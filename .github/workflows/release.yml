@@ -1,0 +1,165 @@
+name: Release Integration
+
+# Dynamic run title displayed in the GitHub Actions UI listing
+run-name: >-
+  Release ${{ inputs.integration }}/${{ inputs.version }}${{ inputs.commit != '' && format(' @ {0}', inputs.commit) || '' }} (by @${{ github.actor }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      integration:
+        description: "Integration name (e.g., s3, sftp, k8s)"
+        required: true
+        type: string
+      version:
+        description: "SemVer tag with v prefix (e.g., v1.2.0)"
+        required: true
+        type: string
+      commit:
+        description: "Optional commit SHA to tag (defaults to latest commit on integration/<name>)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: release-integration-global
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate inputs
+        env:
+          INTEGRATION: ${{ inputs.integration }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [[ ! "${INTEGRATION}" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+            echo "Error: integration '${INTEGRATION}' must match ^[a-z][a-z0-9_-]*$"
+            exit 1
+          fi
+
+          SEMVER_REGEX='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$'
+          if [[ ! "${VERSION}" =~ ${SEMVER_REGEX} ]]; then
+            echo "Error: version '${VERSION}' must be strict SemVer with 'v' prefix (e.g., v1.2.0)"
+            exit 1
+          fi
+
+          if [[ -n "${COMMIT}" && ! "${COMMIT}" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            echo "Error: commit '${COMMIT}' must be a 7-40 character hex SHA"
+            exit 1
+          fi
+
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Tag integration commit and rebase-merge PR to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEGRATION: ${{ inputs.integration }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          SOURCE_BRANCH="integration/${INTEGRATION}"
+          TAG_NAME="${INTEGRATION}/${VERSION}"
+          PR_BRANCH="release-pr/${INTEGRATION}-${VERSION}"
+
+          git fetch origin "${SOURCE_BRANCH}:refs/remotes/origin/${SOURCE_BRANCH}"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+            echo "Tag ${TAG_NAME} already exists on origin. Checking if it is already merged into main..."
+            git fetch origin "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
+            TAG_SHA=$(git rev-parse "${TAG_NAME}^{commit}")
+
+            if ! git merge-base --is-ancestor "${TAG_SHA}" "origin/${SOURCE_BRANCH}"; then
+              echo "Error: existing tag ${TAG_NAME} (${TAG_SHA}) is not on ${SOURCE_BRANCH}"
+              exit 1
+            fi
+
+            if git merge-base --is-ancestor "${TAG_SHA}" origin/main || \
+               [[ -n "$(git log origin/main --fixed-strings --grep="chore(release): ${TAG_NAME}" --format=%H -n 1)" ]]; then
+              echo "Tag ${TAG_NAME} is already merged into main. Nothing to do."
+              {
+                echo "### Release Summary: \`${TAG_NAME}\` (No-Op)"
+                echo ""
+                echo "Tag [\`${TAG_NAME}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG_NAME}) at [\`${TAG_SHA:0:7}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${TAG_SHA}) was already merged into \`main\`."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+
+            if [[ -n "${COMMIT}" ]]; then
+              REQUESTED_SHA=$(git rev-parse "${COMMIT}^{commit}")
+              if [[ "${REQUESTED_SHA}" != "${TAG_SHA}" ]]; then
+                echo "Error: tag ${TAG_NAME} already exists at ${TAG_SHA}, which differs from requested commit ${REQUESTED_SHA}"
+                exit 1
+              fi
+            fi
+
+            echo "Tag ${TAG_NAME} is not yet in main. Proceeding to back-merge..."
+            TARGET_SHA="${TAG_SHA}"
+            ACTION_TAKEN="Back-merged existing tag into \`main\`"
+          else
+            if [[ -n "${COMMIT}" ]]; then
+              TARGET_SHA=$(git rev-parse "${COMMIT}^{commit}")
+              if ! git merge-base --is-ancestor "${TARGET_SHA}" "origin/${SOURCE_BRANCH}"; then
+                echo "Error: commit ${TARGET_SHA} is not an ancestor of ${SOURCE_BRANCH}"
+                exit 1
+              fi
+            else
+              TARGET_SHA=$(git rev-parse "origin/${SOURCE_BRANCH}")
+            fi
+
+            git checkout "${TARGET_SHA}"
+            if [ ! -d "${INTEGRATION}" ]; then
+              echo "Error: expected directory '${INTEGRATION}/' not found at ${TARGET_SHA}"
+              exit 1
+            fi
+
+            git tag -a "${TAG_NAME}" -m "Release ${TAG_NAME}" "${TARGET_SHA}"
+            git push origin "refs/tags/${TAG_NAME}"
+            ACTION_TAKEN="Created tag and merged into \`main\`"
+          fi
+
+          EXISTING_PR=$(gh pr list --base main --head "${PR_BRANCH}" --state open --json url --jq '.[0].url // ""')
+          if [[ -n "${EXISTING_PR}" ]]; then
+            echo "Found existing open PR: ${EXISTING_PR}"
+            PR_URL="${EXISTING_PR}"
+          else
+            git checkout -B "${PR_BRANCH}" origin/main
+            git merge --no-ff --allow-unrelated-histories "${TAG_NAME}" -m "chore(release): ${TAG_NAME}"
+            git push -f -u origin "${PR_BRANCH}"
+
+            PR_URL=$(gh pr create \
+              --base main \
+              --head "${PR_BRANCH}" \
+              --title "chore(release): ${TAG_NAME}" \
+              --body "Automated release of \`${TAG_NAME}\` at \`${TARGET_SHA}\` from \`${SOURCE_BRANCH}\`.")
+          fi
+
+          gh pr merge --auto --rebase --delete-branch "${PR_URL}" || gh pr merge --rebase --delete-branch "${PR_URL}"
+
+          # Write structured metadata to the GitHub Actions run Summary page
+          {
+            echo "### Release Summary: \`${TAG_NAME}\`"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Status** | ${ACTION_TAKEN} |"
+            echo "| **Integration** | \`${INTEGRATION}\` (\`${SOURCE_BRANCH}\`) |"
+            echo "| **Version Tag** | [\`${TAG_NAME}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG_NAME}) |"
+            echo "| **Target Commit** | [\`${TARGET_SHA:0:7}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${TARGET_SHA}) (\`${TARGET_SHA}\`) |"
+            echo "| **Pull Request** | ${PR_URL} |"
+            echo "| **Triggered By** | @${GITHUB_ACTOR} |"
+          } >> "${GITHUB_STEP_SUMMARY}"
