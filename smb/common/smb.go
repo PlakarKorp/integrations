@@ -43,6 +43,13 @@ const defaultPort = "445"
 // *smb2.FileStat, whose Mode() correctly carries Go's ModeDir/ModeSymlink bits.
 type fileInfo = os.FileInfo
 
+// File is a file open for writing on the share. Sync flushes it on the
+// server, which a rename does not do.
+type File interface {
+	io.WriteCloser
+	Sync() error
+}
+
 // Conn bundles a dialed SMB session and a mounted share. Share exposes an
 // os-like VFS rooted at the share; the TCP connection and session are kept so
 // they can be torn down on Close.
@@ -251,7 +258,7 @@ func (c *Conn) Mkdir(p string, perm os.FileMode) error {
 // Create creates the file at p for writing. It fails if p already exists,
 // whatever it is: the create is exclusive on the server, so an existing file
 // is never truncated.
-func (c *Conn) Create(p string) (io.WriteCloser, error) {
+func (c *Conn) Create(p string) (File, error) {
 	return c.Share.OpenFile(SharePath(p), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 }
 

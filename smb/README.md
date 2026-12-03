@@ -76,6 +76,10 @@ $ plakar at @nas backup /home/alice
   best-effort basis, but Unix permission bits and ownership are not.
 * Device nodes, sockets and FIFOs have no SMB representation and are reported as
   errors on export.
+* Samba, like NTFS, refuses to delete or replace a file that another client
+  holds open, and go-smb2 opens files without `FILE_SHARE_DELETE`. A
+  maintenance run that deletes a packfile while another client is restoring
+  from it fails on that packfile; rerun it once the restore has finished.
 * If the destination already has a symlink where the restore has a file or
   directory, a restore can write through it, outside the restore root.
   Samba resolves such a symlink before answering any query this connector

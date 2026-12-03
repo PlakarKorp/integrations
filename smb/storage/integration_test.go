@@ -23,13 +23,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
-	"github.com/PlakarKorp/kloset/repository"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -173,7 +173,7 @@ func TestStorePackfileRoundTrip(t *testing.T) {
 	require.Empty(t, macs)
 
 	_, err = st.Get(ctx, storage.StorageResourcePackfile, mac, nil)
-	require.ErrorIs(t, err, repository.ErrPackfileNotFound)
+	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
 func TestStoreStateRoundTrip(t *testing.T) {
@@ -228,6 +228,18 @@ func TestStoreLockRoundTrip(t *testing.T) {
 	require.NoError(t, rd.Close())
 	require.NoError(t, err)
 	require.Equal(t, data, got)
+
+	// A refresh rewrites the lock under the same name.
+	refreshed := []byte("lock payload, refreshed")
+	_, err = st.Put(ctx, storage.StorageResourceLock, mac, bytes.NewReader(refreshed))
+	require.NoError(t, err)
+
+	rd, err = st.Get(ctx, storage.StorageResourceLock, mac, nil)
+	require.NoError(t, err)
+	got, err = io.ReadAll(rd)
+	require.NoError(t, rd.Close())
+	require.NoError(t, err)
+	require.Equal(t, refreshed, got)
 
 	require.NoError(t, st.Delete(ctx, storage.StorageResourceLock, mac))
 	macs, err = st.List(ctx, storage.StorageResourceLock)
