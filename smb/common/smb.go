@@ -18,7 +18,7 @@
 // exporter: parsing the smb:// location, dialing the server, authenticating
 // with NTLMv2 and mounting a share.
 //
-// It speaks SMB2/3 directly over TCP using github.com/hirochachacha/go-smb2;
+// It speaks SMB2/3 directly over TCP using github.com/cloudsoda/go-smb2;
 // there is no kernel mount and no dependency on a system smbclient.
 package common
 
@@ -34,7 +34,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 )
 
 const defaultPort = "445"
@@ -189,7 +189,7 @@ func Connect(ctx context.Context, cfg *Config) (*Conn, error) {
 		},
 	}
 
-	session, err := dialer.DialContext(ctx, tcpConn)
+	session, err := dialer.DialConn(ctx, tcpConn, addr)
 	if err != nil {
 		_ = tcpConn.Close()
 		return nil, fmt.Errorf("smb session setup on %s: %w", addr, err)
