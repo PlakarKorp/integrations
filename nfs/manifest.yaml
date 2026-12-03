@@ -1,6 +1,6 @@
 name: nfs
 display_name: NFS
-description: Integration providing import and export capabilities to and from NFSv3 servers.
+description: Integration providing storage, import and export capabilities to and from NFSv3 servers.
 api_version: v1.1.0
 tier: official
 contact: mailto:help@plakar.io
@@ -11,7 +11,14 @@ connectors:
   executable: nfsImporter
   protocols: [nfs]
   validator: ./importer/schema.json
+  class: file-storage
 - type: exporter
   executable: nfsExporter
   protocols: [nfs]
   validator: ./exporter/schema.json
+  class: file-storage
+- type: storage
+  executable: nfsStorage
+  protocols: [nfs]
+  validator: ./storage/schema.json
+  class: file-storage
