@@ -38,17 +38,44 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// nfsServerPorts are the fixed ports erichough/nfs-server binds its ancillary
-// RPC services to (rpcbind, nfsd, mountd, statd). NFSv3 clients learn these
-// from the portmapper as the container sees them, so the host-side publish
-// must use the identical port numbers or the handshake breaks: there's no
-// way to tell the client "mountd is really on a different port than the one
-// the server just told you".
-var nfsServerPorts = []string{"111", "2049", "32765", "32767"}
+// nfsServerPorts are the fixed ports the ganesha container serves on
+// (rpcbind, nfsd, mountd). NFSv3 clients learn these from the portmapper as
+// the container sees them, so the host-side publish must use the identical
+// port numbers or the handshake breaks: there's no way to tell the client
+// "mountd is really on a different port than the one the server just told
+// you".
+var nfsServerPorts = []string{"111", "2049", "32767"}
 
-// startNFSServer starts an erichough/nfs-server container exporting an empty
+// ganeshaConfig exports /export over NFSv3/TCP only, with mountd pinned to
+// 32767 so it can be published (see nfsServerPorts).
+const ganeshaConfig = `
+NFS_Core_Param {
+	Protocols = 3;
+	MNT_Port = 32767;
+}
+
+EXPORT {
+	Export_Id = 1;
+	Path = /export;
+	Pseudo = /export;
+	Access_Type = RW;
+	Squash = No_Root_Squash;
+	Protocols = 3;
+	Transports = TCP;
+	SecType = sys;
+	FSAL {
+		Name = VFS;
+	}
+}
+`
+
+// startNFSServer starts an nfs-ganesha container exporting an empty
 // directory, with its RPC ports published on the same numbers on the host
 // (see nfsServerPorts), and returns a connector config pointing at it.
+//
+// Ganesha serves NFS from userspace: unlike the kernel server it needs
+// neither privileged mode nor the host's nfs/nfsd modules, which CI runners
+// do not load.
 func startNFSServer(t *testing.T) map[string]string {
 	t.Helper()
 	tc.SkipIfProviderIsNotHealthy(t)
@@ -64,25 +91,28 @@ func startNFSServer(t *testing.T) map[string]string {
 	}
 
 	req := tc.ContainerRequest{
-		Image:        "erichough/nfs-server@sha256:784ef30907aa318b8324c4c49bd258b11a740ab0eea9f09b5ccf9df378fa77ca",
+		Image:        "apnar/nfs-ganesha@sha256:8185271b36729777e91317c12cf12abed7d9535b6d6725590a09afe2ea10e1ef",
 		ExposedPorts: exposed,
 		Env: map[string]string{
-			"NFS_VERSION":  "3",
-			"NFS_EXPORT_0": "/export *(rw,insecure,no_subtree_check,no_root_squash,sync)",
+			// Use our config instead of the one start.sh would write.
+			"GANESHA_BOOTSTRAP_CONFIG": "no",
 		},
+		Files: []tc.ContainerFile{{
+			Reader:            strings.NewReader(ganeshaConfig),
+			ContainerFilePath: "/etc/ganesha/ganesha.conf",
+			FileMode:          0o644,
+		}},
 		HostConfigModifier: func(hc *container.HostConfig) {
-			// rpc.nfsd needs to mount the nfsd filesystem and drive the
-			// kernel server, which CAP_SYS_ADMIN alone does not allow.
-			hc.Privileged = true
+			// The VFS backend resolves file handles with
+			// open_by_handle_at(2), which requires CAP_DAC_READ_SEARCH.
+			hc.CapAdd = []string{"DAC_READ_SEARCH"}
 			hc.PortBindings = bindings
-			// The kernel refuses to export the container's own overlay
-			// filesystem ("does not support NFS export"), and Docker
-			// Desktop's bind mounts likewise; a tmpfs can be exported
-			// anywhere. Mounting it also creates /export, which the
-			// entrypoint needs to exist before it exports it.
+			// The container's overlay filesystem cannot hand out file
+			// handles; a tmpfs can.
 			hc.Tmpfs = map[string]string{"/export": ""}
 		},
 		WaitingFor: wait.ForAll(
+			wait.ForLog("NFS SERVER INITIALIZED"),
 			wait.ForListeningPort("111/tcp"),
 			wait.ForListeningPort("2049/tcp"),
 		).WithDeadline(60 * time.Second),
