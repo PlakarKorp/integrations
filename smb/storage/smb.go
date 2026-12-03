@@ -29,7 +29,6 @@ import (
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/location"
 	"github.com/PlakarKorp/kloset/objects"
-	"github.com/PlakarKorp/kloset/repository"
 )
 
 func init() {
@@ -97,7 +96,7 @@ func (s *Store) Create(ctx context.Context, config []byte) error {
 		return err
 	}
 
-	_, err := writeFileAtomic(s.conn, s.Path("CONFIG"), bytes.NewReader(config), false)
+	_, err := writeFileAtomic(s.conn, s.Path("CONFIG"), bytes.NewReader(config), failIfExists)
 	return err
 }
 
@@ -166,7 +165,7 @@ func (s *Store) Put(ctx context.Context, res storage.StorageResource, mac object
 	case storage.StorageResourceState:
 		return s.states.Put(mac, rd)
 	case storage.StorageResourceLock:
-		return writeFileAtomic(s.conn, s.lockPath(mac), rd, true)
+		return writeFileAtomic(s.conn, s.lockPath(mac), rd, replaceExisting)
 	default:
 		return -1, errors.ErrUnsupported
 	}
@@ -175,20 +174,10 @@ func (s *Store) Put(ctx context.Context, res storage.StorageResource, mac object
 func (s *Store) Get(ctx context.Context, res storage.StorageResource, mac objects.MAC, rg *storage.Range) (io.ReadCloser, error) {
 	switch res {
 	case storage.StorageResourcePackfile:
-		var fp io.ReadCloser
-		var err error
 		if rg == nil {
-			fp, err = s.packfiles.Get(mac)
-		} else {
-			fp, err = s.packfiles.GetRange(mac, rg)
+			return s.packfiles.Get(mac)
 		}
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				err = repository.ErrPackfileNotFound
-			}
-			return nil, err
-		}
-		return fp, nil
+		return s.packfiles.GetRange(mac, rg)
 	case storage.StorageResourceState:
 		if rg != nil {
 			return nil, errors.ErrUnsupported

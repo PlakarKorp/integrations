@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	plakarsmb "github.com/PlakarKorp/integrations/smb/common"
 	"github.com/PlakarKorp/kloset/connectors"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/stretchr/testify/assert"
@@ -168,8 +169,9 @@ type fakeWriter struct{ e *fakeEntry }
 
 func (w fakeWriter) Write(b []byte) (int, error) { return w.e.content.Write(b) }
 func (w fakeWriter) Close() error                { return nil }
+func (w fakeWriter) Sync() error                 { return nil }
 
-func (f *fakeShare) Create(p string) (io.WriteCloser, error) {
+func (f *fakeShare) Create(p string) (plakarsmb.File, error) {
 	e := &fakeEntry{mode: 0o644}
 	if _, err := f.create(p, e); err != nil {
 		return nil, err

@@ -19,7 +19,9 @@ package storage
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 
@@ -27,16 +29,20 @@ import (
 	"github.com/PlakarKorp/kloset/objects"
 )
 
-// writeFileAtomic writes r to a temporary file next to finalPath, then renames
-// it into place, so a reader never observes a partially written file.
-//
-// SMB2 rename does not replace an existing target. For content-addressed
-// objects (packfiles, states) and uniquely named locks, an existing target
-// holds the same bytes, so callers pass existsOK to drop the temporary file
-// and report success. CONFIG passes false: an existing one means another
-// client created a repository there concurrently, and claiming success would
-// leave us writing data under a configuration that isn't ours.
-func writeFileAtomic(conn *plakarsmb.Conn, finalPath string, r io.Reader, existsOK bool) (int64, error) {
+// onExists tells writeFileAtomic what to do when finalPath already exists,
+// since SMB2 rename fails on an existing target.
+type onExists int
+
+const (
+	failIfExists    onExists = iota // CONFIG: another client created a repository here
+	keepExisting                    // packfiles, states: content-addressed, same bytes
+	replaceExisting                 // locks: refreshed under the same name by their owner
+)
+
+// writeFileAtomic writes r to a temporary file next to finalPath, flushes it,
+// then renames it into place, so a reader never observes a partially written
+// file.
+func writeFileAtomic(conn *plakarsmb.Conn, finalPath string, r io.Reader, exists onExists) (int64, error) {
 	tmp, err := tempName(path.Dir(finalPath))
 	if err != nil {
 		return 0, err
@@ -48,6 +54,9 @@ func writeFileAtomic(conn *plakarsmb.Conn, finalPath string, r io.Reader, exists
 	}
 
 	n, err := io.Copy(fp, r)
+	if err == nil {
+		err = fp.Sync()
+	}
 	if err != nil {
 		_ = fp.Close()
 		_ = conn.Remove(tmp)
@@ -58,11 +67,25 @@ func writeFileAtomic(conn *plakarsmb.Conn, finalPath string, r io.Reader, exists
 		return 0, err
 	}
 
-	if err := conn.Rename(tmp, finalPath); err != nil {
-		_ = conn.Remove(tmp)
-		if _, serr := conn.Lstat(finalPath); existsOK && serr == nil {
+	err = conn.Rename(tmp, finalPath)
+	if errors.Is(err, fs.ErrExist) {
+		switch exists {
+		case keepExisting:
+			_ = conn.Remove(tmp)
 			return n, nil
+		case replaceExisting:
+			// The lock is absent between the remove and the rename.
+			// Readers that miss it relist and carry on, whereas a
+			// partially written lock would make them abort, so this
+			// beats rewriting it in place. A crash in that window
+			// leaves what a dead owner leaves anyway.
+			if err = conn.Remove(finalPath); err == nil {
+				err = conn.Rename(tmp, finalPath)
+			}
 		}
+	}
+	if err != nil {
+		_ = conn.Remove(tmp)
 		return 0, err
 	}
 

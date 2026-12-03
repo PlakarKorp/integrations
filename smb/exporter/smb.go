@@ -43,7 +43,7 @@ type share interface {
 	Lstat(p string) (os.FileInfo, error)
 	Mkdir(p string, perm os.FileMode) error
 	MkdirAll(p string, perm os.FileMode) error
-	Create(p string) (io.WriteCloser, error)
+	Create(p string) (plakarsmb.File, error)
 	Symlink(target, linkpath string) error
 	Chtimes(p string, mtime time.Time) error
 	Close() error
