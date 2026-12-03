@@ -20,6 +20,11 @@ on:
         required: false
         default: ""
         type: string
+      notes:
+        description: "Optional release notes, added to the tag message (ignored if the tag already exists)"
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: release-integration-global
@@ -67,6 +72,7 @@ jobs:
           INTEGRATION: ${{ inputs.integration }}
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
+          NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -127,7 +133,11 @@ jobs:
               exit 1
             fi
 
-            git tag -a "${TAG_NAME}" -m "Release ${TAG_NAME}" "${TARGET_SHA}"
+            TAG_ARGS=(-m "Release ${TAG_NAME}")
+            if [[ -n "${NOTES}" ]]; then
+              TAG_ARGS+=(-m "${NOTES}")
+            fi
+            git tag -a "${TAG_NAME}" "${TAG_ARGS[@]}" "${TARGET_SHA}"
             git push origin "refs/tags/${TAG_NAME}"
             ACTION_TAKEN="Created tag and merged into \`main\`"
           fi
