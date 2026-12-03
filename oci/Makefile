@@ -3,7 +3,7 @@ EXT	=
 
 PLAKAR	= plakar
 COMPOSE	= docker compose -f testing/compose.yml
-VERSION	= v1.1.0-beta.6
+VERSION	= v1.1.0
 CMDS = ociStorage
 
 # Lint rules and tool versions come from PlakarKorp/QA at this version, as in CI.
