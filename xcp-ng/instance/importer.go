@@ -3,6 +3,7 @@ package instance
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -25,6 +26,8 @@ const (
 	vmConfigPath = "/.vm-config.json"
 	// vmMetadataPath holds the metadata-only XVA of the VM.
 	vmMetadataPath = "/.vm-metadata-export.xva"
+	// nicsPath holds the VM's NICs, for a restore to recreate them.
+	nicsPath = "/nics.json"
 )
 
 type Importer struct {
@@ -94,6 +97,11 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 
+	nics, err := snapshotNICs(ctx, imp.api, vmSnap.Ref)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+
 	config, err := vmConfig(vmSnap)
 	if err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
@@ -106,6 +114,13 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 	if err := sendRecord(ctx, records, fileRecord(vmMetadataPath, xva)); err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	encodedNICs, err := json.MarshalIndent(nics, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: encode nics: %w", imp.serverID, err)
+	}
+	if err := sendRecord(ctx, records, fileRecord(nicsPath, encodedNICs)); err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 	for _, d := range disks {
