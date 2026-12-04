@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plakar XCP-ng Instance Exporter Connector Config",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["location", "xapi_url", "xapi_username", "xapi_password"],
+  "properties": {
+    "location": {
+      "type": "string",
+      "pattern": "^xcp-ng-instance://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "VM to restore onto, as xcp-ng-instance://<vm-uuid>"
+    },
+    "xapi_url": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^https?://[^/]+",
+      "description": "XAPI base URL of a pool host, e.g. https://xcp.example.com"
+    },
+    "xapi_username": {
+      "type": "string",
+      "minLength": 1,
+      "description": "XAPI username"
+    },
+    "xapi_password": {
+      "type": "string",
+      "minLength": 1,
+      "description": "XAPI password"
+    },
+    "tls_insecure_no_verify": {
+      "type": "boolean",
+      "default": false,
+      "description": "Disable TLS certificate verification (dangerous; use only for testing)"
+    },
+    "insecure": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow an http:// xapi_url, which sends the password in cleartext (dangerous; use only for testing)"
+    }
+  },
+  "not": {
+    "properties": {
+      "insecure": { "const": true },
+      "tls_insecure_no_verify": { "const": true }
+    },
+    "required": ["insecure", "tls_insecure_no_verify"]
+  }
+}

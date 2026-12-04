@@ -17,6 +17,7 @@ all: build
 build:
 	${GO} build -v -o xcp-ng-inventory${EXT} ./plugin/inventory
 	${GO} build -v -o xcp-ng-importer${EXT} ./plugin/importer
+	${GO} build -v -o xcp-ng-exporter${EXT} ./plugin/exporter
 
 test:
 	${GO} vet ./...
@@ -47,6 +48,6 @@ $(QA_DIR)/golangci.yml $(QA_DIR)/versions:
 	curl -fsSL -o $@ https://raw.githubusercontent.com/PlakarKorp/QA/$(QA_VERSION)/integrations/$(@F)
 
 clean:
-	rm -rf xcp-ng-inventory${EXT} xcp-ng-importer${EXT} *.ptar .qa
+	rm -rf xcp-ng-inventory${EXT} xcp-ng-importer${EXT} xcp-ng-exporter${EXT} *.ptar .qa
 
 .PHONY: all build test package uninstall install reinstall lint validate clean
