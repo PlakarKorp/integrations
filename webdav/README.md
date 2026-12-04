@@ -41,6 +41,23 @@ Then, back it up:
 	$ plakar backup @nextcloud
 
 
+## Behaviour worth knowing
+
+* HTTP redirects are never followed. A collection may be given with or
+  without its trailing slash; the connector works out which form the server
+  wants (Apache mod_dav, for one, redirects the unslashed form). Any other
+  redirect is reported as an error: following one would let a `davs://`
+  server send the credentials on to a plain `http://` URL, and would turn a
+  redirected upload into a GET that reports success without writing anything.
+* Restoring into a collection that already exists is fine; a restore path
+  that exists as a plain file where the snapshot has a directory is an error.
+* Only entries the server lists strictly below the collection being walked
+  are backed up. A server that lists its parent, a sibling or an unrelated
+  path as a member gets an error record for it instead of having it followed.
+* Files are recorded with mode `0644` and directories with `0755`: WebDAV
+  carries no permissions, ownership or extended attributes, and none are
+  restored.
+
 ## Limitations
 
 * The exporter has no symlink case: a symlink in a snapshot is skipped on

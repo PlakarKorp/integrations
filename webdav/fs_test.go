@@ -34,6 +34,9 @@ var _ webdav.FileSystem = &testFS{}
 func (tfs *testFS) mangle(p string) string { return path.Join(tfs.prefix, p) }
 
 func (tfs *testFS) Open(ctx context.Context, name string) (io.ReadCloser, error) {
+	if tfs.backing == nil {
+		return nil, fs.ErrNotExist
+	}
 	return tfs.backing.Open(tfs.mangle(name))
 }
 
@@ -48,6 +51,24 @@ func (tfs *testFS) statToFileInfo(name string, sb fs.FileInfo) *webdav.FileInfo 
 }
 
 func (tfs *testFS) Stat(ctx context.Context, name string) (*webdav.FileInfo, error) {
+	name = path.Clean(name)
+
+	tfs.mtx.Lock()
+	it, ok := tfs.overlay[name]
+	tfs.mtx.Unlock()
+	if ok {
+		return &webdav.FileInfo{
+			Path:    name,
+			Size:    int64(len(it.content)),
+			ModTime: time.Now(),
+			IsDir:   it.dir,
+		}, nil
+	}
+
+	if tfs.backing == nil {
+		return nil, fs.ErrNotExist
+	}
+
 	fp, err := tfs.backing.Open(tfs.mangle(name))
 	if err != nil {
 		return nil, err
@@ -63,6 +84,10 @@ func (tfs *testFS) Stat(ctx context.Context, name string) (*webdav.FileInfo, err
 }
 
 func (tfs *testFS) ReadDir(ctx context.Context, name string, recursive bool) (fis []webdav.FileInfo, err error) {
+	name = path.Clean(name)
+	if tfs.backing == nil {
+		return nil, fs.ErrNotExist
+	}
 	dirents, err := tfs.backing.ReadDir(tfs.mangle(name))
 	if err != nil {
 		return nil, err
@@ -89,6 +114,7 @@ func (tfs *testFS) ReadDir(ctx context.Context, name string, recursive bool) (fi
 }
 
 func (tfs *testFS) Create(ctx context.Context, name string, body io.ReadCloser, opts *webdav.CreateOptions) (fileInfo *webdav.FileInfo, created bool, err error) {
+	name = path.Clean(name)
 	tfs.mtx.Lock()
 	defer tfs.mtx.Unlock()
 
@@ -118,6 +144,7 @@ func (tfs *testFS) Create(ctx context.Context, name string, body io.ReadCloser, 
 }
 
 func (tfs *testFS) Mkdir(ctx context.Context, name string) error {
+	name = path.Clean(name)
 	tfs.mtx.Lock()
 	defer tfs.mtx.Unlock()
 
