@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -136,8 +137,12 @@ func controlSock(endpoint *url.URL, params map[string]string) (string, error) {
 		return "", err
 	}
 
+	// ssh binds the socket under a temporary name 17 bytes longer than
+	// this one, within the ~104 byte limit on a socket path, so keep the
+	// name short: 96 bits of the key in 16 characters.
 	sum := controlKey(endpoint, params)
-	return filepath.Join(dir, fmt.Sprintf("%x.sock", sum[:16])), nil
+	name := base64.RawURLEncoding.EncodeToString(sum[:12])
+	return filepath.Join(dir, name+".sock"), nil
 }
 
 func setupPrivateKey(params map[string]string) error {
