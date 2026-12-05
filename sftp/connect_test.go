@@ -18,12 +18,15 @@ package sftp
 
 import (
 	"fmt"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSetupKnownHosts_EmptyHostKey(t *testing.T) {
@@ -314,4 +317,129 @@ func TestSshArgs_WithMultipleParams(t *testing.T) {
 			}
 		}
 	}
+}
+
+// controlSockFor resolves the control socket for params against a
+// private XDG_RUNTIME_DIR, so the tests never touch the real one.
+func controlSockFor(t *testing.T, params map[string]string) string {
+	t.Helper()
+
+	endpoint, err := url.Parse("sftp://example.com:2222/path")
+	require.NoError(t, err)
+
+	sock, err := controlSock(endpoint, params)
+	require.NoError(t, err)
+	return sock
+}
+
+func withControlDir(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	return dir
+}
+
+func TestControlDir_PrivateToOwner(t *testing.T) {
+	base := withControlDir(t)
+
+	dir, err := controlDir()
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(dir, base))
+
+	fi, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.True(t, fi.IsDir())
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0700), fi.Mode().Perm())
+	}
+}
+
+func TestControlSock_SameParamsSameSocket(t *testing.T) {
+	withControlDir(t)
+
+	params := map[string]string{
+		"username":        "alice",
+		"ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nalice\n-----END OPENSSH PRIVATE KEY-----",
+	}
+
+	first := controlSockFor(t, params)
+	second := controlSockFor(t, map[string]string{
+		"username":        "alice",
+		"ssh_private_key": params["ssh_private_key"],
+	})
+	assert.Equal(t, first, second)
+}
+
+func TestControlSock_PrivateKeyBindsSocket(t *testing.T) {
+	withControlDir(t)
+
+	alice := map[string]string{
+		"username":        "backup",
+		"ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nalice\n-----END OPENSSH PRIVATE KEY-----",
+	}
+	bob := map[string]string{
+		"username":        "backup",
+		"ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nbob\n-----END OPENSSH PRIVATE KEY-----",
+	}
+
+	assert.NotEqual(t, controlSockFor(t, alice), controlSockFor(t, bob),
+		"same host, port and user with different private keys must not share a master")
+}
+
+func TestControlSock_IdentityContentBindsSocket(t *testing.T) {
+	withControlDir(t)
+
+	identity := filepath.Join(t.TempDir(), "id_ed25519")
+	params := map[string]string{"username": "backup", "identity": identity}
+
+	require.NoError(t, os.WriteFile(identity, []byte("alice"), 0600))
+	first := controlSockFor(t, params)
+
+	require.NoError(t, os.WriteFile(identity, []byte("bob"), 0600))
+	second := controlSockFor(t, params)
+
+	assert.NotEqual(t, first, second,
+		"the same identity path with different key material must not share a master")
+	assert.Equal(t, second, controlSockFor(t, params))
+}
+
+func TestControlSock_AuthSockAndHostKeyBindSocket(t *testing.T) {
+	withControlDir(t)
+
+	base := map[string]string{"username": "backup", "ssh_auth_sock": "/run/agent/a"}
+	otherAgent := map[string]string{"username": "backup", "ssh_auth_sock": "/run/agent/b"}
+	pinned := map[string]string{"username": "backup", "ssh_auth_sock": "/run/agent/a",
+		"host_key": "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHKS..."}
+
+	assert.NotEqual(t, controlSockFor(t, base), controlSockFor(t, otherAgent))
+	assert.NotEqual(t, controlSockFor(t, base), controlSockFor(t, pinned))
+}
+
+func TestControlSock_NoCredentialNeverReusesExistingSocket(t *testing.T) {
+	withControlDir(t)
+
+	credentialed := map[string]string{
+		"username":        "backup",
+		"ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nbob\n-----END OPENSSH PRIVATE KEY-----",
+	}
+	existing := controlSockFor(t, credentialed)
+	require.NoError(t, os.WriteFile(existing, nil, 0600))
+
+	anonymous := map[string]string{"username": "backup"}
+	assert.NotEqual(t, existing, controlSockFor(t, anonymous),
+		"a connector with no credential must not find the master of one that had one")
+
+	// An unreadable identity is no credential either.
+	missing := map[string]string{"username": "backup",
+		"identity": filepath.Join(t.TempDir(), "nope")}
+	assert.NotEqual(t, existing, controlSockFor(t, missing))
+
+	// Reuse is confined to this process: another process draws
+	// another nonce and lands on another socket.
+	inProcess := controlSockFor(t, anonymous)
+	saved := processNonce
+	t.Cleanup(func() { processNonce = saved })
+	processNonce = []byte("another-process-nonce")
+	assert.NotEqual(t, inProcess, controlSockFor(t, anonymous))
 }
