@@ -23,14 +23,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/PlakarKorp/kloset/connectors/storage"
-	"github.com/PlakarKorp/kloset/objects"
-	"github.com/PlakarKorp/kloset/repository"
+	"github.com/PlakarKorp/integration-sdk"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/docker/go-connections/nat"
@@ -167,7 +166,7 @@ func newTestStore(t *testing.T) *Store {
 	cfg := startNFSServer(t)
 
 	var (
-		st  storage.Store
+		st  integration.Store
 		err error
 	)
 	for range 10 {
@@ -186,9 +185,20 @@ func newTestStore(t *testing.T) *Store {
 	return st.(*Store)
 }
 
-func randomMAC(t *testing.T) objects.MAC {
+func listMACs(s *Store, ctx context.Context, res integration.StorageResource) ([]integration.MAC, error) {
+	var macs []integration.MAC
+	for entry, err := range s.List(ctx, res, 0) {
+		if err != nil {
+			return nil, err
+		}
+		macs = append(macs, entry.MAC)
+	}
+	return macs, nil
+}
+
+func randomMAC(t *testing.T) integration.MAC {
 	t.Helper()
-	var mac objects.MAC
+	var mac integration.MAC
 	if _, err := rand.Read(mac[:]); err != nil {
 		t.Fatalf("rand.Read: %v", err)
 	}
@@ -224,7 +234,7 @@ func TestStorePackfileRoundTrip(t *testing.T) {
 	mac := randomMAC(t)
 	content := bytes.Repeat([]byte("packfile-bytes-"), 1024) // exercise more than one NFS READ round-trip
 
-	n, err := s.Put(context.Background(), storage.StorageResourcePackfile, mac, bytes.NewReader(content))
+	n, err := s.Put(context.Background(), integration.StorageResourcePackfile, 0, mac, bytes.NewReader(content))
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -232,7 +242,7 @@ func TestStorePackfileRoundTrip(t *testing.T) {
 		t.Errorf("Put returned %d bytes, want %d", n, len(content))
 	}
 
-	macs, err := s.List(context.Background(), storage.StorageResourcePackfile)
+	macs, err := listMACs(s, context.Background(), integration.StorageResourcePackfile)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -240,7 +250,7 @@ func TestStorePackfileRoundTrip(t *testing.T) {
 		t.Errorf("List = %v, want [%v]", macs, mac)
 	}
 
-	rd, err := s.Get(context.Background(), storage.StorageResourcePackfile, mac, nil)
+	rd, err := s.Get(context.Background(), integration.StorageResourcePackfile, 0, mac, nil)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -254,8 +264,8 @@ func TestStorePackfileRoundTrip(t *testing.T) {
 	}
 
 	// Partial read, exercising OpenReaderRange.
-	rg := &storage.Range{Offset: 10, Length: 20}
-	rdRange, err := s.Get(context.Background(), storage.StorageResourcePackfile, mac, rg)
+	rg := &integration.Range{Offset: 10, Length: 20}
+	rdRange, err := s.Get(context.Background(), integration.StorageResourcePackfile, 0, mac, rg)
 	if err != nil {
 		t.Fatalf("Get (range): %v", err)
 	}
@@ -268,10 +278,10 @@ func TestStorePackfileRoundTrip(t *testing.T) {
 		t.Errorf("ranged Get() = %q, want %q", gotRange, want)
 	}
 
-	if err := s.Delete(context.Background(), storage.StorageResourcePackfile, mac); err != nil {
+	if err := s.Delete(context.Background(), integration.StorageResourcePackfile, 0, mac); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := s.Get(context.Background(), storage.StorageResourcePackfile, mac, nil); err == nil {
+	if _, err := s.Get(context.Background(), integration.StorageResourcePackfile, 0, mac, nil); err == nil {
 		t.Errorf("Get() after Delete: expected an error, got nil")
 	}
 }
@@ -287,11 +297,11 @@ func TestStoreStateRoundTrip(t *testing.T) {
 	mac := randomMAC(t)
 	content := []byte("state-blob")
 
-	if _, err := s.Put(context.Background(), storage.StorageResourceState, mac, bytes.NewReader(content)); err != nil {
+	if _, err := s.Put(context.Background(), integration.StorageResourceState, 0, mac, bytes.NewReader(content)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
-	rd, err := s.Get(context.Background(), storage.StorageResourceState, mac, nil)
+	rd, err := s.Get(context.Background(), integration.StorageResourceState, 0, mac, nil)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -301,7 +311,7 @@ func TestStoreStateRoundTrip(t *testing.T) {
 		t.Errorf("Get() = %q, %v, want %q, nil", got, err, content)
 	}
 
-	if err := s.Delete(context.Background(), storage.StorageResourceState, mac); err != nil {
+	if err := s.Delete(context.Background(), integration.StorageResourceState, 0, mac); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 }
@@ -317,11 +327,11 @@ func TestStoreLockRoundTrip(t *testing.T) {
 	mac := randomMAC(t)
 	content := []byte("lock-holder-id")
 
-	if _, err := s.Put(context.Background(), storage.StorageResourceLock, mac, bytes.NewReader(content)); err != nil {
+	if _, err := s.Put(context.Background(), integration.StorageResourceLock, 0, mac, bytes.NewReader(content)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
-	macs, err := s.List(context.Background(), storage.StorageResourceLock)
+	macs, err := listMACs(s, context.Background(), integration.StorageResourceLock)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -329,11 +339,11 @@ func TestStoreLockRoundTrip(t *testing.T) {
 		t.Errorf("List = %v, want [%v]", macs, mac)
 	}
 
-	if err := s.Delete(context.Background(), storage.StorageResourceLock, mac); err != nil {
+	if err := s.Delete(context.Background(), integration.StorageResourceLock, 0, mac); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
-	macs, err = s.List(context.Background(), storage.StorageResourceLock)
+	macs, err = listMACs(s, context.Background(), integration.StorageResourceLock)
 	if err != nil {
 		t.Fatalf("List after Delete: %v", err)
 	}
@@ -342,7 +352,7 @@ func TestStoreLockRoundTrip(t *testing.T) {
 	}
 }
 
-func TestStoreGetMissingPackfileReturnsErrPackfileNotFound(t *testing.T) {
+func TestStoreGetMissingPackfileReturnsErrNotExist(t *testing.T) {
 	s := newTestStore(t)
 	defer func() { _ = s.Close(context.Background()) }()
 
@@ -350,9 +360,9 @@ func TestStoreGetMissingPackfileReturnsErrPackfileNotFound(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	_, err := s.Get(context.Background(), storage.StorageResourcePackfile, randomMAC(t), nil)
-	if !errors.Is(err, repository.ErrPackfileNotFound) {
-		t.Errorf("Get() on a missing packfile = %v, want repository.ErrPackfileNotFound", err)
+	_, err := s.Get(context.Background(), integration.StorageResourcePackfile, 0, randomMAC(t), nil)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Get() on a missing packfile = %v, want fs.ErrNotExist", err)
 	}
 }
 
@@ -368,21 +378,21 @@ func TestStoreNestedOperations(t *testing.T) {
 	}
 
 	a, b, c := randomMAC(t), randomMAC(t), randomMAC(t)
-	for mac, data := range map[objects.MAC]string{a: "aaaa", b: "bbbb"} {
-		if _, err := s.Put(ctx, storage.StorageResourcePackfile, mac, strings.NewReader(data)); err != nil {
+	for mac, data := range map[integration.MAC]string{a: "aaaa", b: "bbbb"} {
+		if _, err := s.Put(ctx, integration.StorageResourcePackfile, 0, mac, strings.NewReader(data)); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
 	}
 
 	done := make(chan error, 1)
 	go func() {
-		ra, err := s.Get(ctx, storage.StorageResourcePackfile, a, nil)
+		ra, err := s.Get(ctx, integration.StorageResourcePackfile, 0, a, nil)
 		if err != nil {
 			done <- err
 			return
 		}
 		defer func() { _ = ra.Close() }()
-		rb, err := s.Get(ctx, storage.StorageResourcePackfile, b, nil)
+		rb, err := s.Get(ctx, integration.StorageResourcePackfile, 0, b, nil)
 		if err != nil {
 			done <- err
 			return
@@ -393,7 +403,7 @@ func TestStoreNestedOperations(t *testing.T) {
 			done <- err
 			return
 		}
-		if _, err := s.Put(ctx, storage.StorageResourcePackfile, c, strings.NewReader("cccc")); err != nil {
+		if _, err := s.Put(ctx, integration.StorageResourcePackfile, 0, c, strings.NewReader("cccc")); err != nil {
 			done <- err
 			return
 		}
@@ -442,13 +452,13 @@ func TestStoreConcurrentPutGet(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range perWorker {
-				var mac objects.MAC
+				var mac integration.MAC
 				_, _ = rand.Read(mac[:])
-				if _, err := s.Put(ctx, storage.StorageResourcePackfile, mac, bytes.NewReader(data)); err != nil {
+				if _, err := s.Put(ctx, integration.StorageResourcePackfile, 0, mac, bytes.NewReader(data)); err != nil {
 					errs <- err
 					return
 				}
-				rd, err := s.Get(ctx, storage.StorageResourcePackfile, mac, nil)
+				rd, err := s.Get(ctx, integration.StorageResourcePackfile, 0, mac, nil)
 				if err != nil {
 					errs <- err
 					return
@@ -472,11 +482,42 @@ func TestStoreConcurrentPutGet(t *testing.T) {
 		t.Error(err)
 	}
 
-	macs, err := s.List(ctx, storage.StorageResourcePackfile)
+	macs, err := listMACs(s, ctx, integration.StorageResourcePackfile)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
 	if len(macs) != workers*perWorker {
 		t.Errorf("List returned %d packfiles, want %d", len(macs), workers*perWorker)
+	}
+}
+
+// TestStoreListStopsEarly breaks out of a listing spanning several buckets: an
+// iterator that kept yielding would make the range loop panic.
+func TestStoreListStopsEarly(t *testing.T) {
+	s := newTestStore(t)
+	defer func() { _ = s.Close(context.Background()) }()
+	ctx := context.Background()
+	if err := s.Create(ctx, []byte("config")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	for i := range 3 {
+		var mac integration.MAC
+		mac[0] = byte(i)
+		if _, err := s.Put(ctx, integration.StorageResourcePackfile, 0, mac, strings.NewReader("data")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+
+	seen := 0
+	for _, err := range s.List(ctx, integration.StorageResourcePackfile, 0) {
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		seen++
+		break
+	}
+	if seen != 1 {
+		t.Errorf("saw %d entries before breaking, want 1", seen)
 	}
 }
