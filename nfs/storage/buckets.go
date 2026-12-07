@@ -20,11 +20,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"iter"
 	"path"
 
+	"github.com/PlakarKorp/integration-sdk"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
-	"github.com/PlakarKorp/kloset/connectors/storage"
-	"github.com/PlakarKorp/kloset/objects"
 )
 
 // Buckets stores content-addressed blobs (packfiles or states) under 256
@@ -51,45 +51,55 @@ func (b *Buckets) Create() error {
 	return nil
 }
 
-func (b *Buckets) bucketPath(mac objects.MAC) string {
+func (b *Buckets) bucketPath(mac integration.MAC) string {
 	return path.Join(b.path, fmt.Sprintf("%02x", mac[0]), fmt.Sprintf("%064x", mac))
 }
 
-func (b *Buckets) List() ([]objects.MAC, error) {
-	ret := make([]objects.MAC, 0)
-
-	for i := range 256 {
-		entries, err := b.conn.ReadDirPlus(path.Join(b.path, fmt.Sprintf("%02x", i)))
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			if entry.FileName == "." || entry.FileName == ".." || entry.IsDir() {
-				continue
+func (b *Buckets) List() iter.Seq2[*integration.StorageResourceEntry, error] {
+	return func(yield func(*integration.StorageResourceEntry, error) bool) {
+		for i := range 256 {
+			if !listDir(b.conn, path.Join(b.path, fmt.Sprintf("%02x", i)), yield) {
+				return
 			}
-			t, err := hex.DecodeString(entry.FileName)
-			if err != nil || len(t) != 32 {
-				continue
-			}
-			ret = append(ret, objects.MAC(t))
 		}
 	}
-
-	return ret, nil
 }
 
-func (b *Buckets) Get(mac objects.MAC) (io.ReadCloser, error) {
+// listDir yields an entry for each MAC-named file in dir, and reports whether
+// the caller should go on.
+func listDir(conn *plakarnfs.Pool, dir string, yield func(*integration.StorageResourceEntry, error) bool) bool {
+	entries, err := conn.ReadDirPlus(dir)
+	if err != nil {
+		yield(nil, err)
+		return false
+	}
+	for _, entry := range entries {
+		if entry.FileName == "." || entry.FileName == ".." || entry.IsDir() {
+			continue
+		}
+		t, err := hex.DecodeString(entry.FileName)
+		if err != nil || len(t) != 32 {
+			continue
+		}
+		if !yield(&integration.StorageResourceEntry{MAC: integration.MAC(t)}, nil) {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *Buckets) Get(mac integration.MAC) (io.ReadCloser, error) {
 	return b.conn.OpenReader(b.bucketPath(mac))
 }
 
-func (b *Buckets) GetRange(mac objects.MAC, rg *storage.Range) (io.ReadCloser, error) {
+func (b *Buckets) GetRange(mac integration.MAC, rg *integration.Range) (io.ReadCloser, error) {
 	return b.conn.OpenReaderRange(b.bucketPath(mac), int64(rg.Offset), int64(rg.Length))
 }
 
-func (b *Buckets) Remove(mac objects.MAC) error {
+func (b *Buckets) Remove(mac integration.MAC) error {
 	return b.conn.Remove(b.bucketPath(mac))
 }
 
-func (b *Buckets) Put(mac objects.MAC, rd io.Reader) (int64, error) {
+func (b *Buckets) Put(mac integration.MAC, rd io.Reader) (int64, error) {
 	return writeFileAtomic(b.conn, b.bucketPath(mac), b.path, 0o600, rd)
 }

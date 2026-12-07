@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/PlakarKorp/kloset/objects"
+	"github.com/PlakarKorp/integration-sdk"
 )
 
 func TestTempName(t *testing.T) {
@@ -61,7 +61,7 @@ func TestCountingReader(t *testing.T) {
 func TestBucketPath(t *testing.T) {
 	b := NewBuckets(nil, "/packfiles")
 
-	var mac objects.MAC
+	var mac integration.MAC
 	copy(mac[:], bytes.Repeat([]byte{0xab}, len(mac)))
 
 	got := b.bucketPath(mac)
