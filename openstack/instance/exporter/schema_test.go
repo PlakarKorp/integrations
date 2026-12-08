@@ -38,6 +38,11 @@ func TestExporterSchemaAccepts(t *testing.T) {
 		drop []string
 	}{
 		{name: "new server"},
+		{
+			name: "password with trust",
+			edit: map[string]string{"openstack_username": "trustee", "openstack_password": "pass", "openstack_trust_id": "t1"},
+			drop: []string{"openstack_application_credential_id", "openstack_application_credential_secret"},
+		},
 		{name: "existing server", edit: map[string]string{"location": "openstack-instance://server-1"}},
 	}
 	for _, tt := range tests {
@@ -68,6 +73,11 @@ func TestExporterSchemaRejects(t *testing.T) {
 		{name: "blank region", edit: map[string]string{"openstack_region": " "}},
 		{name: "two regions", edit: map[string]string{"openstack_region": "RegionOne,RegionTwo"}},
 		{name: "empty credential secret", edit: map[string]string{"openstack_application_credential_secret": ""}},
+		{
+			name: "trust with project id",
+			edit: map[string]string{"openstack_username": "trustee", "openstack_password": "pass", "openstack_trust_id": "t1", "openstack_project_id": "p1"},
+			drop: []string{"openstack_application_credential_id", "openstack_application_credential_secret"},
+		},
 		{
 			name: "password with an empty project id",
 			edit: map[string]string{"openstack_username": "user", "openstack_password": "pass", "openstack_project_id": ""},

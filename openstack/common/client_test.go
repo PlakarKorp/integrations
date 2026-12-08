@@ -74,6 +74,28 @@ func TestListReportsServiceMissingFromCatalog(t *testing.T) {
 	require.ErrorIs(t, got, ErrServiceUnavailable)
 }
 
+// The trustee authenticates with its own password and asks Keystone for a
+// token scoped by the trust, which names the trustor's project.
+func TestConnectScopesTokenToTrust(t *testing.T) {
+	url, req := keystonetest.Serve(t, http.StatusCreated, "RegionOne")
+	cfg, err := ParseConfig(map[string]string{
+		"openstack_auth_url": url,
+		"openstack_username": "trustee",
+		"openstack_password": "pass",
+		"openstack_trust_id": "t1",
+	})
+	require.NoError(t, err)
+
+	clients, err := Connect(t.Context(), cfg)
+	require.NoError(t, err)
+	require.Len(t, clients, 1)
+	assert.Equal(t, keystonetest.Project, clients[0].Scope().ProjectID)
+
+	require.NotNil(t, req.Auth.Identity.Password)
+	assert.Equal(t, "trustee", req.Auth.Identity.Password.User.Name)
+	assert.Equal(t, map[string]any{"OS-TRUST:trust": map[string]any{"id": "t1"}}, req.Auth.Scope)
+}
+
 // A token without a project must be rejected: Glance's owner filter would
 // otherwise match every image.
 func TestClientsRequireProject(t *testing.T) {
