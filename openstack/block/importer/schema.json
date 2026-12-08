@@ -73,9 +73,41 @@
       ],
       "default": "auto",
       "description": "How disks are moved: attach reads/writes them as block devices attached to the Nova server plakar runs on, or fails; glance moves them through Glance images and never probes the host; auto attaches when the host allows it, else goes through Glance"
+    },
+    "openstack_snapshot": {
+      "type": "string",
+      "enum": [
+        "true",
+        "false"
+      ],
+      "default": "true",
+      "description": "true backs up a clone of a snapshot of the volume; false attaches the volume itself and reads it in place, never deleting it: it must be available, and openstack_transfer must be attach"
     }
   },
   "allOf": [
+    {
+      "$comment": "Without a snapshot the volume is read in place, by attaching it only.",
+      "if": {
+        "required": [
+          "openstack_snapshot"
+        ],
+        "properties": {
+          "openstack_snapshot": {
+            "const": "false"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "openstack_transfer"
+        ],
+        "properties": {
+          "openstack_transfer": {
+            "const": "attach"
+          }
+        }
+      }
+    },
     {
       "$comment": "An application credential needs both its ID and its secret.",
       "dependentRequired": {

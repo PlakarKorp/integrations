@@ -27,6 +27,7 @@ import (
 	"github.com/PlakarKorp/integration-sdk/location"
 	"github.com/PlakarKorp/integrations/openstack/block"
 	"github.com/PlakarKorp/integrations/openstack/common"
+	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
 )
 
 //go:embed schema.json
@@ -38,6 +39,9 @@ type Importer struct {
 	// transfer is the openstack_transfer option: how the volume's bytes
 	// reach plakar.
 	transfer common.Transfer
+	// snapshot is the openstack_snapshot option: false reads the volume
+	// itself, attached in place, instead of a clone of its snapshot.
+	snapshot bool
 	// cleanup holds the snapshot, temporary volume and its attachment or
 	// image a backup creates. Closing the disk reader runs it; Close runs
 	// whatever is left, for when the reader was never opened.
@@ -56,6 +60,15 @@ func NewImporter(ctx context.Context, opts *integration.Options, proto string, p
 	if err != nil {
 		return nil, err
 	}
+	snapshot, err := parseSnapshot(params["openstack_snapshot"])
+	if err != nil {
+		return nil, err
+	}
+	// Without a snapshot there is no clone to upload: Glance would have to
+	// read the volume itself, which is attach's job here.
+	if !snapshot && cfg.Transfer != common.TransferAttach {
+		return nil, fmt.Errorf("openstack_snapshot=false needs openstack_transfer=attach, not %q", cfg.Transfer)
+	}
 	clients, err := common.Connect(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -63,7 +76,20 @@ func NewImporter(ctx context.Context, opts *integration.Options, proto string, p
 	if len(clients) != 1 {
 		return nil, fmt.Errorf("connect: expected one region, got %d", len(clients))
 	}
-	return &Importer{client: clients[0], volumeID: volumeID, transfer: cfg.Transfer}, nil
+	return &Importer{client: clients[0], volumeID: volumeID, transfer: cfg.Transfer, snapshot: snapshot}, nil
+}
+
+// parseSnapshot takes the option as written, as the schema's enum does;
+// unset is true.
+func parseSnapshot(value string) (bool, error) {
+	switch value {
+	case "", "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("openstack_snapshot: must be true or false, not %q", value)
+	}
 }
 
 func (imp *Importer) Origin() string { return imp.volumeID }
@@ -95,17 +121,7 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 		return nil, err
 	}
 
-	// Snapshot and clone the volume, then attach the clone or send it
-	// through Glance as resolved. The resources go into imp.cleanup.
-	snap, err := imp.client.SnapshotVolume(ctx, vol.ID, &imp.cleanup)
-	if err != nil {
-		return nil, err
-	}
-	tmp, err := imp.client.CreateVolumeFromSnapshot(ctx, snap, &imp.cleanup)
-	if err != nil {
-		return nil, err
-	}
-	disk, err := imp.client.ReadCinderDisk(ctx, resolved, vol, snap, tmp, &imp.cleanup)
+	disk, err := imp.readDisk(ctx, resolved, vol)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +153,30 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 	}, nil, common.JSONReader(disk.Metadata)):
 	}
 	return nil, nil //nolint:nilnil // no import metadata
+}
+
+// readDisk reads the volume itself under openstack_snapshot=false, which
+// NewImporter only allows with openstack_transfer=attach. Otherwise it
+// snapshots and clones the volume, then attaches the clone or sends it
+// through Glance as resolved. What it attaches or creates goes into
+// imp.cleanup.
+func (imp *Importer) readDisk(ctx context.Context, resolved common.ResolvedTransfer, vol *volumes.Volume) (*common.Disk, error) {
+	if !imp.snapshot {
+		disk, err := imp.client.ReadVolumeDirect(ctx, resolved.Host, vol, &imp.cleanup)
+		if err != nil {
+			return nil, fmt.Errorf("openstack_transfer=attach: %w", err)
+		}
+		return disk, nil
+	}
+	snap, err := imp.client.SnapshotVolume(ctx, vol.ID, &imp.cleanup)
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := imp.client.CreateVolumeFromSnapshot(ctx, snap, &imp.cleanup)
+	if err != nil {
+		return nil, err
+	}
+	return imp.client.ReadCinderDisk(ctx, resolved, vol, snap, tmp, &imp.cleanup)
 }
 
 func (imp *Importer) Close(ctx context.Context) error {
