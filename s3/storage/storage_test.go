@@ -520,6 +520,67 @@ func TestNewStoreVirtualHostPrefix(t *testing.T) {
 	}
 }
 
+func TestCreateVirtualHostWithPort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handleBucketExistsAndMissingConfig(w, r) {
+			return
+		}
+		switch {
+		case r.URL.Query().Has("object-lock"):
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			if _, err := w.Write([]byte(objectLockNotFoundXML)); err != nil {
+				t.Error(err)
+			}
+		case r.Method == http.MethodPut && r.URL.Path == "/bucket/CONFIG":
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name     string
+		location string
+		port     string
+	}{
+		{name: "port in the location", location: "s3://bucket:" + u.Port()},
+		{name: "port field", location: "s3://bucket", port: u.Port()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := map[string]string{
+				"location":          tt.location,
+				"access_key":        "test",
+				"secret_access_key": "test",
+				"use_tls":           "false",
+				"region":            "us-east-1",
+				"virtual_host":      "true",
+				"endpoint":          u.Hostname(),
+			}
+			if tt.port != "" {
+				config["port"] = tt.port
+			}
+
+			st, err := NewStore(context.Background(), "s3", config)
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			if err := st.Create(context.Background(), []byte("config")); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+		})
+	}
+}
+
 func TestNewStorePathStyleRootIncludesBucket(t *testing.T) {
 	st, err := NewStore(context.Background(), "s3", map[string]string{
 		"location":          "s3://s3.fr-par.scw.cloud",

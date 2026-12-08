@@ -3,10 +3,17 @@ package common
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 )
 
-func SplitVirtualHost(hostname, endpoint string) (bucket, host string, err error) {
+func SplitVirtualHost(locationHost, endpoint string) (bucket, host string, err error) {
+	// A port in the location is the endpoint's, not part of the bucket name.
+	hostname := locationHost
+	var port string
+	if h, p, splitErr := net.SplitHostPort(locationHost); splitErr == nil {
+		hostname, port = h, p
+	}
 	hostname = strings.TrimSuffix(hostname, ".") // foo.bar.com. -> foo.bar.com
 
 	// sanitize the endpoint
@@ -22,7 +29,16 @@ func SplitVirtualHost(hostname, endpoint string) (bucket, host string, err error
 		return "", "", errors.New("empty endpoint")
 	}
 
-	bucket = strings.TrimSuffix(hostname, "."+endpoint) // foo.bar.com. -> foo.bar.com
+	// An endpoint that names its own port keeps it.
+	endpointHost, _, splitErr := net.SplitHostPort(endpoint)
+	if splitErr != nil {
+		endpointHost = endpoint
+		if port != "" {
+			endpoint = net.JoinHostPort(endpoint, port)
+		}
+	}
+
+	bucket = strings.TrimSuffix(hostname, "."+endpointHost) // foo.bar.com. -> foo.bar.com
 
 	return bucket, endpoint, nil
 }
