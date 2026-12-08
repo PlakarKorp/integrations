@@ -3,6 +3,7 @@ package common
 import (
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -25,6 +26,13 @@ func SplitVirtualHost(hostname, endpoint string) (bucket, host string, err error
 	bucket = strings.TrimSuffix(hostname, "."+endpoint) // foo.bar.com. -> foo.bar.com
 
 	return bucket, endpoint, nil
+}
+
+func PathStyleHost(locationHost, locationPath, endpoint string) (string, string) {
+	if endpoint == "" || locationHost == endpoint {
+		return locationHost, locationPath
+	}
+	return endpoint, path.Join(locationHost, locationPath)
 }
 
 // VirtualHostPrefix returns the prefix of a virtual-host location, where the
