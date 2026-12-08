@@ -171,13 +171,7 @@ func NewS3Importer(ctx context.Context, opts *integration.Options, name string, 
 			return nil, err
 		}
 	} else {
-		if endpoint != "" {
-			if parsed.Host != endpoint {
-				parsed.Path = path.Join(parsed.Host, parsed.Path)
-				parsed.Host = endpoint
-			}
-		}
-		host = parsed.Host
+		host, parsed.Path = common.PathStyleHost(parsed.Host, parsed.Path, endpoint)
 
 		bucket, scanDir, err = common.SplitPathStyle(parsed.Path, root)
 		if err != nil {

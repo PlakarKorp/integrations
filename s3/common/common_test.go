@@ -79,6 +79,32 @@ func TestSplitVirtualHost(t *testing.T) {
 	}
 }
 
+func TestPathStyleHost(t *testing.T) {
+	tests := []struct {
+		name         string
+		locationHost string
+		locationPath string
+		endpoint     string
+		wantHost     string
+		wantPath     string
+	}{
+		{name: "no endpoint", locationHost: "s3.gra.io.cloud.ovh.net:443", locationPath: "/mybucket", wantHost: "s3.gra.io.cloud.ovh.net:443", wantPath: "/mybucket"},
+		{name: "endpoint host", locationHost: "s3.gra.io.cloud.ovh.net", locationPath: "/mybucket", endpoint: "s3.gra.io.cloud.ovh.net", wantHost: "s3.gra.io.cloud.ovh.net", wantPath: "/mybucket"},
+		{name: "endpoint host with port", locationHost: "s3.gra.io.cloud.ovh.net:443", locationPath: "/mybucket", endpoint: "s3.gra.io.cloud.ovh.net", wantHost: "s3.gra.io.cloud.ovh.net:443", wantPath: "/mybucket"},
+		{name: "bucket host", locationHost: "mybucket", locationPath: "/data", endpoint: "s3.gra.io.cloud.ovh.net", wantHost: "s3.gra.io.cloud.ovh.net", wantPath: "mybucket/data"},
+		{name: "bucket host with port", locationHost: "mybucket:443", locationPath: "/data", endpoint: "s3.gra.io.cloud.ovh.net", wantHost: "s3.gra.io.cloud.ovh.net:443", wantPath: "mybucket/data"},
+		{name: "endpoint port wins over location port", locationHost: "mybucket:443", locationPath: "/", endpoint: "minio.local:9000", wantHost: "minio.local:9000", wantPath: "mybucket"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, locationPath := PathStyleHost(tt.locationHost, tt.locationPath, tt.endpoint)
+			require.Equal(t, tt.wantHost, host)
+			require.Equal(t, tt.wantPath, locationPath)
+		})
+	}
+}
+
 func TestVirtualHostPrefix(t *testing.T) {
 	tests := []struct {
 		name         string

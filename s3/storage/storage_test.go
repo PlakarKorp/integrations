@@ -520,7 +520,7 @@ func TestNewStoreVirtualHostPrefix(t *testing.T) {
 	}
 }
 
-func TestCreateVirtualHostWithPort(t *testing.T) {
+func TestCreateWithPort(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if handleBucketExistsAndMissingConfig(w, r) {
 			return
@@ -547,12 +547,16 @@ func TestCreateVirtualHostWithPort(t *testing.T) {
 	}
 
 	tests := []struct {
-		name     string
-		location string
-		port     string
+		name        string
+		location    string
+		port        string
+		virtualHost string
 	}{
-		{name: "port in the location", location: "s3://bucket:" + u.Port()},
-		{name: "port field", location: "s3://bucket", port: u.Port()},
+		{name: "virtual host, port in the location", location: "s3://bucket:" + u.Port(), virtualHost: "true"},
+		{name: "virtual host, port field", location: "s3://bucket", port: u.Port(), virtualHost: "true"},
+		{name: "path style, bucket host and port in the location", location: "s3://bucket:" + u.Port(), virtualHost: "false"},
+		{name: "path style, bucket host and port field", location: "s3://bucket", port: u.Port(), virtualHost: "false"},
+		{name: "path style, endpoint host and port in the location", location: "s3://" + u.Host + "/bucket", virtualHost: "false"},
 	}
 
 	for _, tt := range tests {
@@ -563,7 +567,7 @@ func TestCreateVirtualHostWithPort(t *testing.T) {
 				"secret_access_key": "test",
 				"use_tls":           "false",
 				"region":            "us-east-1",
-				"virtual_host":      "true",
+				"virtual_host":      tt.virtualHost,
 				"endpoint":          u.Hostname(),
 			}
 			if tt.port != "" {

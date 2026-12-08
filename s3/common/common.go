@@ -4,18 +4,31 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path"
 	"strings"
 )
 
-func SplitVirtualHost(locationHost, endpoint string) (bucket, host string, err error) {
-	// A port in the location is the endpoint's, not part of the bucket name.
-	hostname := locationHost
+// movePort splits the port off a location host and gives it to the
+// endpoint, unless the endpoint names its own. It returns the location
+// hostname, the host to reach and the endpoint's hostname.
+func movePort(locationHost, endpoint string) (hostname, host, endpointHostname string) {
+	hostname = locationHost
 	var port string
-	if h, p, splitErr := net.SplitHostPort(locationHost); splitErr == nil {
+	if h, p, err := net.SplitHostPort(locationHost); err == nil {
 		hostname, port = h, p
 	}
-	hostname = strings.TrimSuffix(hostname, ".") // foo.bar.com. -> foo.bar.com
 
+	endpointHostname, _, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		endpointHostname = endpoint
+		if port != "" {
+			endpoint = net.JoinHostPort(endpoint, port)
+		}
+	}
+	return hostname, endpoint, endpointHostname
+}
+
+func SplitVirtualHost(locationHost, endpoint string) (bucket, host string, err error) {
 	// sanitize the endpoint
 	// we want to be able to compare it with the end of the hostname,
 	// so we need to remove any protocol, trailing slash and leading dot.
@@ -29,18 +42,26 @@ func SplitVirtualHost(locationHost, endpoint string) (bucket, host string, err e
 		return "", "", errors.New("empty endpoint")
 	}
 
-	// An endpoint that names its own port keeps it.
-	endpointHost, _, splitErr := net.SplitHostPort(endpoint)
-	if splitErr != nil {
-		endpointHost = endpoint
-		if port != "" {
-			endpoint = net.JoinHostPort(endpoint, port)
-		}
+	hostname, host, endpointHostname := movePort(locationHost, endpoint)
+	hostname = strings.TrimSuffix(hostname, ".") // foo.bar.com. -> foo.bar.com
+	bucket = strings.TrimSuffix(hostname, "."+endpointHostname)
+
+	return bucket, host, nil
+}
+
+// PathStyleHost returns the host to reach and the location path of a
+// path-style location. With an endpoint, a location host other than the
+// endpoint is the bucket, and goes in front of the path.
+func PathStyleHost(locationHost, locationPath, endpoint string) (string, string) {
+	if endpoint == "" {
+		return locationHost, locationPath
 	}
 
-	bucket = strings.TrimSuffix(hostname, "."+endpointHost) // foo.bar.com. -> foo.bar.com
-
-	return bucket, endpoint, nil
+	hostname, host, endpointHostname := movePort(locationHost, endpoint)
+	if hostname != endpointHostname {
+		locationPath = path.Join(hostname, locationPath)
+	}
+	return host, locationPath
 }
 
 // VirtualHostPrefix returns the prefix of a virtual-host location, where the
