@@ -151,10 +151,6 @@ func NewS3Importer(ctx context.Context, opts *integration.Options, name string, 
 		return nil, err
 	}
 
-	if parsed.Port() == "" && port != "" {
-		parsed.Host = fmt.Sprintf("%s:%s", parsed.Host, port)
-	}
-
 	var bucket, scanDir, host string
 	if virtualHost {
 		if endpoint == "" {
@@ -178,6 +174,8 @@ func NewS3Importer(ctx context.Context, opts *integration.Options, name string, 
 			return nil, err
 		}
 	}
+
+	host = common.WithPort(host, port)
 
 	if bucket == "" || host == "" {
 		return nil, errors.New("failed to parse the location: bucket name or host name are empty")

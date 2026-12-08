@@ -139,10 +139,6 @@ func NewStore(ctx context.Context, proto string, storeConfig map[string]string) 
 		return nil, fmt.Errorf("parse location: %w", err)
 	}
 
-	if u.Port() == "" && port != "" {
-		u.Host = fmt.Sprintf("%s:%s", u.Host, port)
-	}
-
 	var bucket, prefixDir, host string
 	if virtualHost {
 		if endpoint == "" {
@@ -166,6 +162,8 @@ func NewStore(ctx context.Context, proto string, storeConfig map[string]string) 
 			return nil, err
 		}
 	}
+
+	host = common.WithPort(host, port)
 
 	if bucket == "" || host == "" {
 		return nil, errors.New("failed to parse the location: bucket name or host name are empty")
