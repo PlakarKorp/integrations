@@ -520,6 +520,82 @@ func TestNewStoreVirtualHostPrefix(t *testing.T) {
 	}
 }
 
+// newCreateServer answers the requests of a Create on bucket "bucket".
+func newCreateServer(t *testing.T) *url.URL {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handleBucketExistsAndMissingConfig(w, r) {
+			return
+		}
+		switch {
+		case r.URL.Query().Has("object-lock"):
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			if _, err := w.Write([]byte(objectLockNotFoundXML)); err != nil {
+				t.Error(err)
+			}
+		case r.Method == http.MethodPut && r.URL.Path == "/bucket/CONFIG":
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func newPortTestStore(location, port, virtualHost, endpoint string) (integration.Store, error) {
+	config := map[string]string{
+		"location":          location,
+		"access_key":        "test",
+		"secret_access_key": "test",
+		"use_tls":           "false",
+		"region":            "us-east-1",
+		"virtual_host":      virtualHost,
+	}
+	if port != "" {
+		config["port"] = port
+	}
+	if endpoint != "" {
+		config["endpoint"] = endpoint
+	}
+	return NewStore(context.Background(), "s3", config)
+}
+
+// The port field is the port of the host dialed, never part of the bucket.
+func TestCreateWithPortField(t *testing.T) {
+	u := newCreateServer(t)
+
+	tests := []struct {
+		name        string
+		location    string
+		virtualHost string
+		endpoint    string
+	}{
+		{name: "virtual host", location: "s3://bucket", virtualHost: "true", endpoint: u.Hostname()},
+		{name: "path style, bucket host", location: "s3://bucket", virtualHost: "false", endpoint: u.Hostname()},
+		{name: "path style, no endpoint", location: "s3://" + u.Hostname() + "/bucket", virtualHost: "false"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, err := newPortTestStore(tt.location, u.Port(), tt.virtualHost, tt.endpoint)
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			if err := st.Create(context.Background(), []byte("config")); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+		})
+	}
+}
+
 func TestNewStorePathStyleRootIncludesBucket(t *testing.T) {
 	st, err := NewStore(context.Background(), "s3", map[string]string{
 		"location":          "s3://s3.fr-par.scw.cloud",

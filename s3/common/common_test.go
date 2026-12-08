@@ -98,6 +98,25 @@ func TestPathStyleHost(t *testing.T) {
 	}
 }
 
+func TestWithPort(t *testing.T) {
+	tests := []struct {
+		name string
+		host string
+		port string
+		want string
+	}{
+		{name: "no port", host: "s3.gra.io.cloud.ovh.net", want: "s3.gra.io.cloud.ovh.net"},
+		{name: "port", host: "s3.gra.io.cloud.ovh.net", port: "443", want: "s3.gra.io.cloud.ovh.net:443"},
+		{name: "host names its own", host: "minio.local:9000", port: "443", want: "minio.local:9000"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, WithPort(tt.host, tt.port))
+		})
+	}
+}
+
 func TestVirtualHostPrefix(t *testing.T) {
 	tests := []struct {
 		name         string
