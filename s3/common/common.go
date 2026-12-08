@@ -3,6 +3,7 @@ package common
 import (
 	"errors"
 	"fmt"
+	"net"
 	"path"
 	"strings"
 )
@@ -33,6 +34,19 @@ func PathStyleHost(locationHost, locationPath, endpoint string) (string, string)
 		return locationHost, locationPath
 	}
 	return endpoint, path.Join(locationHost, locationPath)
+}
+
+// WithPort returns host with port, unless port is empty or the host names its
+// own. The endpoint's port then wins over the port field to avoid breaking
+// existing configs, but that conflict should be an error.
+func WithPort(host, port string) string {
+	if port == "" {
+		return host
+	}
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	return host + ":" + port
 }
 
 // VirtualHostPrefix returns the prefix of a virtual-host location, where the
