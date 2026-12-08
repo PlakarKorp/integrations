@@ -47,23 +47,26 @@ func TestSplitPathStyle(t *testing.T) {
 
 func TestSplitVirtualHost(t *testing.T) {
 	tests := []struct {
-		name       string
-		hostname   string
-		endpoint   string
-		wantBucket string
-		wantHost   string
-		wantErr    bool
+		name         string
+		locationHost string
+		endpoint     string
+		wantBucket   string
+		wantHost     string
+		wantErr      bool
 	}{
-		{name: "bucket under the endpoint", hostname: "mybucket.s3.eu-west-3.amazonaws.com", endpoint: "s3.eu-west-3.amazonaws.com", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
-		{name: "bare bucket", hostname: "mybucket", endpoint: "s3.eu-west-3.amazonaws.com", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
-		{name: "endpoint with scheme and trailing slash", hostname: "mybucket.s3.eu-west-3.amazonaws.com", endpoint: "https://s3.eu-west-3.amazonaws.com/", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
-		{name: "fully qualified hostname", hostname: "mybucket.s3.eu-west-3.amazonaws.com.", endpoint: "s3.eu-west-3.amazonaws.com", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
-		{name: "empty endpoint", hostname: "mybucket.s3.eu-west-3.amazonaws.com", endpoint: "", wantErr: true},
+		{name: "bucket under the endpoint", locationHost: "mybucket.s3.eu-west-3.amazonaws.com", endpoint: "s3.eu-west-3.amazonaws.com", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
+		{name: "bare bucket", locationHost: "mybucket", endpoint: "s3.eu-west-3.amazonaws.com", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
+		{name: "endpoint with scheme and trailing slash", locationHost: "mybucket.s3.eu-west-3.amazonaws.com", endpoint: "https://s3.eu-west-3.amazonaws.com/", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
+		{name: "fully qualified hostname", locationHost: "mybucket.s3.eu-west-3.amazonaws.com.", endpoint: "s3.eu-west-3.amazonaws.com", wantBucket: "mybucket", wantHost: "s3.eu-west-3.amazonaws.com"},
+		{name: "bare bucket with a port", locationHost: "mybucket:443", endpoint: "s3.gra.io.cloud.ovh.net", wantErr: true},
+		{name: "bucket under the endpoint with its port", locationHost: "mybucket.minio.local:9000", endpoint: "minio.local:9000", wantBucket: "mybucket", wantHost: "minio.local:9000"},
+		{name: "bucket under the endpoint with another port", locationHost: "mybucket.minio.local:443", endpoint: "minio.local:9000", wantErr: true},
+		{name: "empty endpoint", locationHost: "mybucket.s3.eu-west-3.amazonaws.com", endpoint: "", wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			bucket, host, err := SplitVirtualHost(tt.hostname, tt.endpoint)
+			bucket, host, err := SplitVirtualHost(tt.locationHost, tt.endpoint)
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -83,15 +86,26 @@ func TestPathStyleHost(t *testing.T) {
 		endpoint     string
 		wantHost     string
 		wantPath     string
+		wantErr      bool
 	}{
 		{name: "no endpoint", locationHost: "s3.gra.io.cloud.ovh.net", locationPath: "/mybucket", wantHost: "s3.gra.io.cloud.ovh.net", wantPath: "/mybucket"},
 		{name: "endpoint host", locationHost: "s3.gra.io.cloud.ovh.net", locationPath: "/mybucket", endpoint: "s3.gra.io.cloud.ovh.net", wantHost: "s3.gra.io.cloud.ovh.net", wantPath: "/mybucket"},
 		{name: "bucket host", locationHost: "mybucket", locationPath: "/data", endpoint: "s3.gra.io.cloud.ovh.net", wantHost: "s3.gra.io.cloud.ovh.net", wantPath: "mybucket/data"},
+		{name: "no endpoint, port", locationHost: "minio.local:9000", locationPath: "/mybucket", wantHost: "minio.local:9000", wantPath: "/mybucket"},
+		{name: "endpoint host and port", locationHost: "minio.local:9000", locationPath: "/mybucket", endpoint: "minio.local:9000", wantHost: "minio.local:9000", wantPath: "/mybucket"},
+		{name: "endpoint host, endpoint with a port", locationHost: "minio.local", locationPath: "/mybucket", endpoint: "minio.local:9000", wantHost: "minio.local:9000", wantPath: "/mybucket"},
+		{name: "endpoint host, another port", locationHost: "minio.local:443", locationPath: "/mybucket", endpoint: "minio.local:9000", wantErr: true},
+		{name: "bucket host with a port", locationHost: "mybucket:443", locationPath: "/data", endpoint: "s3.gra.io.cloud.ovh.net", wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			host, locationPath := PathStyleHost(tt.locationHost, tt.locationPath, tt.endpoint)
+			host, locationPath, err := PathStyleHost(tt.locationHost, tt.locationPath, tt.endpoint)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tt.wantHost, host)
 			require.Equal(t, tt.wantPath, locationPath)
 		})

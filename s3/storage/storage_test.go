@@ -596,6 +596,42 @@ func TestCreateWithPortField(t *testing.T) {
 	}
 }
 
+// A location may only repeat the endpoint's port.
+func TestCreateWithLocationPort(t *testing.T) {
+	u := newCreateServer(t)
+
+	tests := []struct {
+		name        string
+		location    string
+		virtualHost string
+		endpoint    string
+		wantErr     bool
+	}{
+		{name: "virtual host, bucket host and port", location: "s3://bucket:" + u.Port(), virtualHost: "true", endpoint: u.Hostname(), wantErr: true},
+		{name: "path style, bucket host and port", location: "s3://bucket:" + u.Port(), virtualHost: "false", endpoint: u.Hostname(), wantErr: true},
+		{name: "path style, endpoint host and its port", location: "s3://" + u.Host + "/bucket", virtualHost: "false", endpoint: u.Host},
+		{name: "path style, no endpoint", location: "s3://" + u.Host + "/bucket", virtualHost: "false"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, err := newPortTestStore(tt.location, "", tt.virtualHost, tt.endpoint)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("NewStore: want an error, got none")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			if err := st.Create(context.Background(), []byte("config")); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+		})
+	}
+}
+
 func TestNewStorePathStyleRootIncludesBucket(t *testing.T) {
 	st, err := NewStore(context.Background(), "s3", map[string]string{
 		"location":          "s3://s3.fr-par.scw.cloud",
