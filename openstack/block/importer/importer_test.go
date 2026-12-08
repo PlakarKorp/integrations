@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,14 +63,22 @@ func newImporter(t *testing.T, cloud *keystonetest.Cloud) integration.Importer {
 // it unset, for the default.
 func newImporterTransfer(t *testing.T, cloud *keystonetest.Cloud, transfer string) integration.Importer {
 	t.Helper()
+	edit := map[string]string{}
+	if transfer != "" {
+		edit["openstack_transfer"] = transfer
+	}
+	return newImporterWith(t, cloud, edit)
+}
+
+// newImporterWith is newImporter with the options in edit set.
+func newImporterWith(t *testing.T, cloud *keystonetest.Cloud, edit map[string]string) integration.Importer {
+	t.Helper()
 	savedURL, savedDir := attach.MetadataURL, attach.DeviceDir
 	attach.MetadataURL, attach.DeviceDir = cloud.MetadataURL, cloud.DeviceDir
 	t.Cleanup(func() { attach.MetadataURL, attach.DeviceDir = savedURL, savedDir })
 
 	p := params(cloud.AuthURL, "openstack-block://vol-1")
-	if transfer != "" {
-		p["openstack_transfer"] = transfer
-	}
+	maps.Copy(p, edit)
 	imp, err := NewImporter(t.Context(), nil, block.Protocol, p)
 	require.NoError(t, err)
 	return imp
@@ -252,6 +261,73 @@ func TestImportTransfer(t *testing.T) {
 			assert.Equal(t, cloud.Disk, disk)
 			require.NoError(t, records[0].Close())
 			require.NoError(t, imp.Close(t.Context()))
+			assert.Empty(t, cloud.Leftovers())
+		})
+	}
+}
+
+// readInPlace is the options for reading the volume itself.
+var readInPlace = map[string]string{"openstack_snapshot": "false", "openstack_transfer": "attach"}
+
+// With openstack_snapshot=false the volume itself is attached and read raw,
+// with nothing created; closing the disk detaches it and leaves it there.
+// The fake cloud fails the test on a delete of a volume it did not create.
+func TestImportReadsVolumeInPlace(t *testing.T) {
+	cloud := keystonetest.NewCloud(t, "vol-1")
+	onCloud(cloud)
+	imp := newImporterWith(t, cloud, readInPlace)
+
+	records, err := importAll(t.Context(), imp)
+	require.NoError(t, err)
+	require.Len(t, records, 2)
+	assert.Equal(t, "/vol-1.raw", records[0].Pathname)
+	assert.Empty(t, cloud.Leftovers(), "no snapshot, clone or image")
+	assert.Equal(t, []string{"vol-1"}, cloud.Attached())
+
+	disk, err := io.ReadAll(records[0].Reader)
+	require.NoError(t, err)
+	assert.Equal(t, cloud.Disk, disk)
+	require.NoError(t, records[0].Close())
+	assert.Empty(t, cloud.Attached(), "closing the disk detaches the volume")
+
+	var metadata common.DiskMetadata
+	require.NoError(t, json.NewDecoder(records[1].Reader).Decode(&metadata))
+	assert.Equal(t, "vol-1", metadata.Volume.ID)
+	assert.Equal(t, "raw", metadata.DiskFormat)
+	assert.Nil(t, metadata.Snapshot)
+
+	require.NoError(t, imp.Close(t.Context()))
+	assert.Empty(t, cloud.Leftovers())
+}
+
+// Reading in place never falls back: a host that cannot attach, or an attach
+// Nova refuses, fails the backup, and Close leaves the volume alone.
+func TestImportInPlaceFails(t *testing.T) {
+	tests := []struct {
+		name         string
+		onCloud      bool
+		refuseAttach bool
+		wantErr      string
+	}{
+		{name: "off-cloud", wantErr: "openstack_transfer=attach: cannot attach to this host: not a Nova server"},
+		{name: "attach refused", onCloud: true, refuseAttach: true, wantErr: `openstack_transfer=attach: volume "vol-1": attaching to server "host-1"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := keystonetest.NewCloud(t, "vol-1")
+			cloud.FailVolumeAttach = tt.refuseAttach
+			if tt.onCloud {
+				onCloud(cloud)
+			}
+			imp := newImporterWith(t, cloud, readInPlace)
+
+			records, err := importAll(t.Context(), imp)
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Empty(t, records)
+			assert.Empty(t, cloud.Uploads(), "never through Glance")
+
+			require.NoError(t, imp.Close(t.Context()))
+			assert.Empty(t, cloud.Attached())
 			assert.Empty(t, cloud.Leftovers())
 		})
 	}

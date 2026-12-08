@@ -281,6 +281,9 @@ type Cleanup struct {
 	block, image, nova            *gophercloud.ServiceClient
 	snapshotID, volumeID, imageID string
 	attachedTo                    string // the server volumeID is attached to
+	// borrowed marks volumeID as someone else's, read in place: it is
+	// detached, never deleted.
+	borrowed bool
 }
 
 // Run ignores cancellation of ctx, so it still cleans up once the backup's or
@@ -301,7 +304,7 @@ func (c *Cleanup) Run(ctx context.Context) {
 	}
 
 	volumeDeleted := false
-	if c.volumeID != "" {
+	if c.volumeID != "" && !c.borrowed {
 		err := c.deleteVolume(ctx)
 		logFailure(kindVolume, c.volumeID, err)
 		volumeDeleted = isDeleted(err)
@@ -312,6 +315,7 @@ func (c *Cleanup) Run(ctx context.Context) {
 		c.snapshotID = ""
 	}
 	c.volumeID = ""
+	c.borrowed = false
 }
 
 // Detach detaches the temporary volume from the host, if it is attached, and

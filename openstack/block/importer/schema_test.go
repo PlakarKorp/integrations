@@ -41,6 +41,9 @@ func TestImporterSchemaAccepts(t *testing.T) {
 		{name: "transfer auto", edit: map[string]string{"openstack_transfer": "auto"}},
 		{name: "transfer attach", edit: map[string]string{"openstack_transfer": "attach"}},
 		{name: "transfer glance", edit: map[string]string{"openstack_transfer": "glance"}},
+		{name: "snapshot", edit: map[string]string{"openstack_snapshot": "true"}},
+		{name: "snapshot with transfer glance", edit: map[string]string{"openstack_snapshot": "true", "openstack_transfer": "glance"}},
+		{name: "in place with transfer attach", edit: map[string]string{"openstack_snapshot": "false", "openstack_transfer": "attach"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,6 +75,11 @@ func TestImporterSchemaRejects(t *testing.T) {
 		{name: "two regions", edit: map[string]string{"openstack_region": "RegionOne,RegionTwo"}},
 		{name: "unknown transfer", edit: map[string]string{"openstack_transfer": "swift"}},
 		{name: "upper-case transfer", edit: map[string]string{"openstack_transfer": "Attach"}},
+		{name: "in place with default transfer", edit: map[string]string{"openstack_snapshot": "false"}},
+		{name: "in place with transfer auto", edit: map[string]string{"openstack_snapshot": "false", "openstack_transfer": "auto"}},
+		{name: "in place with transfer glance", edit: map[string]string{"openstack_snapshot": "false", "openstack_transfer": "glance"}},
+		{name: "snapshot not a boolean", edit: map[string]string{"openstack_snapshot": "no"}},
+		{name: "upper-case snapshot", edit: map[string]string{"openstack_snapshot": "False"}},
 		{name: "empty credential secret", edit: map[string]string{"openstack_application_credential_secret": ""}},
 		{
 			name: "password with an empty project id",
