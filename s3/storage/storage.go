@@ -159,13 +159,7 @@ func NewStore(ctx context.Context, proto string, storeConfig map[string]string) 
 			return nil, err
 		}
 	} else {
-		if endpoint != "" {
-			if u.Host != endpoint {
-				u.Path = path.Join(u.Host, u.Path)
-				u.Host = endpoint
-			}
-		}
-		host = u.Host
+		host, u.Path = common.PathStyleHost(u.Host, u.Path, endpoint)
 
 		bucket, prefixDir, err = common.SplitPathStyle(u.Path, root)
 		if err != nil {
