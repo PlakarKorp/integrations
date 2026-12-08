@@ -15,6 +15,7 @@ var (
 	ErrMissingAuth    = errors.New("an application credential or openstack_username and openstack_password are required")
 	ErrPartialAppCred = errors.New("openstack_application_credential_id and openstack_application_credential_secret must be set together")
 	ErrMissingProject = errors.New("openstack_project_id or openstack_project_name is required with password authentication")
+	ErrTrustProject   = errors.New("openstack_trust_id scopes the token to the trustor's project; drop openstack_project_id and openstack_project_name")
 	ErrMissingRegion  = errors.New("openstack_region is required")
 	ErrManyRegions    = errors.New("openstack_region: bad value: a connector takes a single region")
 	ErrBadTransfer    = errors.New(`openstack_transfer: bad value: one of "auto", "attach" or "glance"`)
@@ -94,6 +95,12 @@ func ParseConfig(params map[string]string) (*Config, error) {
 	projectID := params["openstack_project_id"]
 	projectName := params["openstack_project_name"]
 	switch {
+	case params["openstack_trust_id"] != "":
+		// The trust names the project; Keystone rejects a second scope.
+		if projectID != "" || projectName != "" {
+			return nil, ErrTrustProject
+		}
+		cfg.auth.Scope = &gophercloud.AuthScope{TrustID: params["openstack_trust_id"]}
 	case projectID != "":
 		cfg.auth.Scope = &gophercloud.AuthScope{ProjectID: projectID}
 	case projectName != "":

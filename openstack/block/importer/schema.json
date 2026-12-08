@@ -52,7 +52,7 @@
     "openstack_project_id": {
       "type": "string",
       "minLength": 1,
-      "description": "Project ID, for password authentication; this or openstack_project_name is required"
+      "description": "Project ID, for password authentication; set this, a project name or a trust ID"
     },
     "openstack_project_name": {
       "type": "string",
@@ -63,6 +63,11 @@
       "type": "string",
       "default": "Default",
       "description": "Domain of the user, and of the project when given by name, for password authentication"
+    },
+    "openstack_trust_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Keystone trust ID"
     },
     "openstack_transfer": {
       "type": "string",
@@ -104,11 +109,20 @@
       ]
     },
     {
-      "$comment": "Password authentication must name the project to scope the token to.",
+      "$comment": "Password authentication must name the project to scope the token to, or a trust that names it.",
       "if": {
         "not": {
-          "required": [
-            "openstack_application_credential_id"
+          "anyOf": [
+            {
+              "required": [
+                "openstack_application_credential_id"
+              ]
+            },
+            {
+              "required": [
+                "openstack_trust_id"
+              ]
+            }
           ]
         }
       },
@@ -125,6 +139,39 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "$comment": "A trust is used by its trustee, who authenticates with a username and password.",
+      "dependentRequired": {
+        "openstack_trust_id": [
+          "openstack_username",
+          "openstack_password"
+        ]
+      }
+    },
+    {
+      "$comment": "A trust already names the project; Keystone rejects a second scope.",
+      "if": {
+        "required": [
+          "openstack_trust_id"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "openstack_project_id"
+              ]
+            },
+            {
+              "required": [
+                "openstack_project_name"
+              ]
+            }
+          ]
+        }
       }
     }
   ]
