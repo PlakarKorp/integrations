@@ -34,9 +34,8 @@ import (
 )
 
 type FSImporter struct {
-	opts     *integration.Options
-	rootDir  string
-	realpath string
+	opts    *integration.Options
+	rootDir string
 
 	excludes *exclude.RuleSet
 
@@ -47,6 +46,7 @@ type FSImporter struct {
 	noxattr   bool
 	nocrossfs bool
 	devno     uint64
+	records   []*integration.Record
 }
 
 type file struct {
@@ -69,8 +69,7 @@ func NewFSImporter(appCtx context.Context, opts *integration.Options, name strin
 	rootDir = filepath.Clean(rootDir)
 
 	nocrossfs, _ := strconv.ParseBool(config["dont_traverse_fs"])
-
-	realpath, devno, err := realpathFollow(rootDir)
+	resolved, err := resolveRoot(rootDir)
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +81,14 @@ func NewFSImporter(appCtx context.Context, opts *integration.Options, name strin
 
 	return &FSImporter{
 		opts:      opts,
-		rootDir:   rootDir,
-		realpath:  realpath,
+		rootDir:   resolved.path,
 		excludes:  excludes,
 		uidToName: make(map[uint64]string),
 		gidToName: make(map[uint64]string),
 		noxattr:   opts.NoXattr,
 		nocrossfs: nocrossfs,
-		devno:     devno,
+		devno:     resolved.devno,
+		records:   resolved.records,
 	}, nil
 }
 
@@ -111,6 +110,10 @@ func (p *FSImporter) Import(ctx context.Context, records chan<- *integration.Rec
 }
 
 func (f *FSImporter) walkDir_walker(ctx context.Context, records chan<- *integration.Record, numWorkers int) error {
+	for _, record := range f.records {
+		records <- record
+	}
+
 	jobs := make(chan file, numWorkers*4) // Buffered channel to feed paths to workers
 	var wg sync.WaitGroup
 	for range numWorkers {
@@ -118,13 +121,7 @@ func (f *FSImporter) walkDir_walker(ctx context.Context, records chan<- *integra
 		go f.walkDir_worker(jobs, records, &wg)
 	}
 
-	// Add prefix directories first
-	walkDir_addPrefixDirectories(filepath.Dir(f.realpath), records)
-	if f.realpath != f.rootDir {
-		walkDir_addPrefixDirectories(f.rootDir, records)
-	}
-
-	err := filepath.WalkDir(f.realpath, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(f.rootDir, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return err
 		}
@@ -203,29 +200,81 @@ func (p *FSImporter) lookupIDs(uid, gid uint64) (uname, gname string) {
 	return
 }
 
-func realpathFollow(path string) (resolved string, dev uint64, err error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return
+type resolvedRoot struct {
+	path    string
+	records []*integration.Record
+	devno   uint64
+}
+
+// resolveRoot resolves any symlink in the path, starting from the root (/).
+// Each symlink and folder traversed is recorded.
+// eg : /tmp/backup/data where backup -> /Users/foo/bar would give /Users/foo/bar/data
+func resolveRoot(absolutepath string) (resolvedRoot, error) {
+	splitPath := func(path string) []string {
+		return strings.Split(path, string(filepath.Separator))
 	}
 
-	if info.Mode()&os.ModeDir != 0 {
-		dev = dirDevice(info)
+	splitRoot := func(path string) (string, []string) {
+		volume := filepath.VolumeName(path)
+		separator := string(filepath.Separator)
+		return volume + separator, strings.Split(path[len(volume):], separator)
 	}
 
-	if info.Mode()&os.ModeSymlink != 0 {
-		realpath, err := os.Readlink(path)
+	var dev uint64
+	records := make([]*integration.Record, 0)
+	resolved, toInspect := splitRoot(absolutepath)
+	allowedlinkjumps := 40
+
+	for len(toInspect) > 0 {
+		if allowedlinkjumps <= 0 {
+			return resolvedRoot{}, fmt.Errorf("%s: too many levels of symbolic links", absolutepath)
+		}
+		inspecting := toInspect[0]
+		toInspect = toInspect[1:]
+		pathtoinspect := filepath.Join(resolved, inspecting)
+
+		osfileinfo, err := os.Lstat(pathtoinspect)
 		if err != nil {
-			return "", 0, err
+			return resolvedRoot{}, err
 		}
+		// FileInfoFromStat should be out of integration and put in fs
+		fsfileinfo := integration.FileInfoFromStat(osfileinfo)
 
-		if !filepath.IsAbs(realpath) {
-			realpath = filepath.Join(filepath.Dir(path), realpath)
+		if osfileinfo.Mode()&os.ModeSymlink != 0 {
+			realpath, err := os.Readlink(pathtoinspect)
+			if err != nil {
+				return resolvedRoot{}, err
+			}
+
+			records = append(records, integration.NewRecord(toslash(pathtoinspect), realpath, fsfileinfo, nil, nil))
+
+			if filepath.IsAbs(realpath) {
+				var parts []string
+				resolved, parts = splitRoot(realpath)
+				toInspect = append(parts, toInspect...)
+			} else {
+				toInspect = append(splitPath(realpath), toInspect...)
+			}
+			allowedlinkjumps -= 1
+		} else if osfileinfo.IsDir() {
+			// this prevents on windows Lname from
+			// being / or \ for C:.
+			if filepath.Dir(pathtoinspect) == pathtoinspect {
+				fsfileinfo.Lname = path.Base(toslash(pathtoinspect))
+			}
+			if len(toInspect) == 0 {
+				dev = dirDevice(osfileinfo)
+			}
+			records = append(records, integration.NewRecord(toslash(pathtoinspect), "", fsfileinfo, nil, nil))
+			resolved = pathtoinspect
+		} else {
+			if len(toInspect) > 0 {
+				return resolvedRoot{}, fmt.Errorf("%w: %s", os.ErrNotExist, filepath.Join(resolved, inspecting, filepath.Join(toInspect...)))
+			}
+			resolved = pathtoinspect
 		}
-		path = realpath
 	}
-
-	return path, dev, nil
+	return resolvedRoot{path: resolved, records: records, devno: dev}, nil
 }
 
 func (p *FSImporter) Ping(ctx context.Context) error {
