@@ -400,9 +400,11 @@ func (k *k8s) Flags() location.Flags {
 	var flags location.Flags
 	if k.proto == "k8s+csi" || k.proto == "k8s+pvc" || k.proto == "k8s+vm" {
 		flags |= location.FLAG_STREAM | location.FLAG_NEEDACK
+		flags |= location.FLAG_NOCACHE
 	}
 	if k.proto == "k8s+vm" {
 		flags |= location.FLAG_WALKDIRORDER
+		flags |= location.FLAG_NOCACHE
 	}
 	return flags
 }
