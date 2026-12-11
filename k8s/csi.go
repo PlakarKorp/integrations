@@ -566,6 +566,9 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 		case <-drained:
 			close(results)
 			<-retch
+			if sent == recv.Load() {
+				return nil
+			}
 			return fmt.Errorf("result channel early closed: %w", context.Cause(ctx))
 		case <-time.After(500 * time.Millisecond):
 		}
