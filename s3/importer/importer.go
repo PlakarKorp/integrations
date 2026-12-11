@@ -32,6 +32,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/encrypt"
 
 	"github.com/PlakarKorp/integration-sdk"
+	"github.com/PlakarKorp/integration-sdk/exclude"
 	"github.com/PlakarKorp/integration-sdk/location"
 	"github.com/PlakarKorp/integrations/s3/common"
 )
@@ -43,6 +44,8 @@ type S3Importer struct {
 	host    string
 	scanDir string
 	ssec    encrypt.ServerSide
+
+	excludes *exclude.RuleSet
 }
 
 func init() {
@@ -188,6 +191,11 @@ func NewS3Importer(ctx context.Context, opts *integration.Options, name string, 
 		scanDir = "/" + scanDir
 	}
 
+	excludes := exclude.NewRuleSet()
+	if err := excludes.AddRulesFromArray(opts.Excludes); err != nil {
+		return nil, fmt.Errorf("failed to setup exclude rules: %w", err)
+	}
+
 	conn, err := connect(host, region, useSsl, insecure, accessKey, secretAccessKey)
 	if err != nil {
 		return nil, err
@@ -199,6 +207,7 @@ func NewS3Importer(ctx context.Context, opts *integration.Options, name string, 
 		minioClient: conn,
 		host:        host,
 		ssec:        ssec,
+		excludes:    excludes,
 	}, nil
 }
 
@@ -238,6 +247,10 @@ func (p *S3Importer) Import(ctx context.Context, records chan<- *integration.Rec
 			continue
 		}
 
+		if p.isExcluded(object.Key) {
+			continue
+		}
+
 		fi := integration.FileInfo{
 			Lname:    path.Base("/" + object.Key),
 			Lsize:    object.Size,
@@ -252,6 +265,18 @@ func (p *S3Importer) Import(ctx context.Context, records chan<- *integration.Rec
 	}
 
 	return nil, err
+}
+
+// isExcluded matches key the way the fs importer walks a tree: S3 lists
+// no directories, so each parent prefix is checked as one, and an
+// excluded parent drops the key even if a later rule re-includes it.
+func (p *S3Importer) isExcluded(key string) bool {
+	for i, c := range key {
+		if c == '/' && p.excludes.IsExcluded(key[:i], true) {
+			return true
+		}
+	}
+	return p.excludes.IsExcluded(key, false)
 }
 
 func (p *S3Importer) Close(ctx context.Context) error {
