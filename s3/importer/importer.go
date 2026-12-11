@@ -271,6 +271,9 @@ func (p *S3Importer) Import(ctx context.Context, records chan<- *integration.Rec
 // no directories, so each parent prefix is checked as one, and an
 // excluded parent drops the key even if a later rule re-includes it.
 func (p *S3Importer) isExcluded(key string) bool {
+	if len(p.excludes.Rules) == 0 {
+		return false
+	}
 	for i, c := range key {
 		if c == '/' && p.excludes.IsExcluded(key[:i], true) {
 			return true
