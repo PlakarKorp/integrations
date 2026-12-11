@@ -23,17 +23,16 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"iter"
 	"path"
 
+	"github.com/PlakarKorp/integration-sdk"
+	"github.com/PlakarKorp/integration-sdk/location"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
-	"github.com/PlakarKorp/kloset/connectors/storage"
-	"github.com/PlakarKorp/kloset/location"
-	"github.com/PlakarKorp/kloset/objects"
-	"github.com/PlakarKorp/kloset/repository"
 )
 
 func init() {
-	_ = storage.Register("nfs", 0, NewStore)
+	_ = integration.RegisterStore("nfs", 0, NewStore)
 }
 
 // poolSize is how many mounts of the export a store keeps open. Each one
@@ -49,7 +48,7 @@ type Store struct {
 	states    Buckets
 }
 
-func NewStore(ctx context.Context, proto string, storeConfig map[string]string) (storage.Store, error) {
+func NewStore(ctx context.Context, proto string, storeConfig map[string]string) (integration.Store, error) {
 	cfg, err := plakarnfs.ParseConfig(storeConfig)
 	if err != nil {
 		return nil, err
@@ -68,8 +67,8 @@ func (s *Store) Root() string          { return s.cfg.Root }
 func (s *Store) Type() string          { return "nfs" }
 func (s *Store) Flags() location.Flags { return 0 }
 
-func (s *Store) Mode(context.Context) (storage.Mode, error) {
-	return storage.ModeRead | storage.ModeWrite, nil
+func (s *Store) Mode(context.Context) (integration.Mode, error) {
+	return integration.ModeRead | integration.ModeWrite, nil
 }
 
 // Size is unknown: computing it would mean walking every bucket directory
@@ -155,55 +154,49 @@ func (s *Store) Close(ctx context.Context) error {
 	return s.conn.Close()
 }
 
-func (s *Store) List(ctx context.Context, res storage.StorageResource) ([]objects.MAC, error) {
+func (s *Store) List(ctx context.Context, res integration.StorageResource, _ integration.StorageFlag) iter.Seq2[*integration.StorageResourceEntry, error] {
 	switch res {
-	case storage.StorageResourcePackfile:
+	case integration.StorageResourcePackfile:
 		return s.packfiles.List()
-	case storage.StorageResourceState:
+	case integration.StorageResourceState:
 		return s.states.List()
-	case storage.StorageResourceLock:
-		return s.getLocks(ctx)
+	case integration.StorageResourceLock:
+		return func(yield func(*integration.StorageResourceEntry, error) bool) {
+			listDir(s.conn, s.Path("locks"), yield)
+		}
 	default:
-		return nil, errors.ErrUnsupported
+		return func(yield func(*integration.StorageResourceEntry, error) bool) {
+			yield(nil, errors.ErrUnsupported)
+		}
 	}
 }
 
-func (s *Store) Put(ctx context.Context, res storage.StorageResource, mac objects.MAC, rd io.Reader) (int64, error) {
+func (s *Store) Put(ctx context.Context, res integration.StorageResource, _ integration.StorageFlag, mac integration.MAC, rd io.Reader) (int64, error) {
 	switch res {
-	case storage.StorageResourcePackfile:
+	case integration.StorageResourcePackfile:
 		return s.packfiles.Put(mac, rd)
-	case storage.StorageResourceState:
+	case integration.StorageResourceState:
 		return s.states.Put(mac, rd)
-	case storage.StorageResourceLock:
+	case integration.StorageResourceLock:
 		return s.putLock(ctx, mac, rd)
 	default:
 		return -1, errors.ErrUnsupported
 	}
 }
 
-func (s *Store) Get(ctx context.Context, res storage.StorageResource, mac objects.MAC, rg *storage.Range) (io.ReadCloser, error) {
+func (s *Store) Get(ctx context.Context, res integration.StorageResource, _ integration.StorageFlag, mac integration.MAC, rg *integration.Range) (io.ReadCloser, error) {
 	switch res {
-	case storage.StorageResourcePackfile:
-		var fp io.ReadCloser
-		var err error
+	case integration.StorageResourcePackfile:
 		if rg == nil {
-			fp, err = s.packfiles.Get(mac)
-		} else {
-			fp, err = s.packfiles.GetRange(mac, rg)
+			return s.packfiles.Get(mac)
 		}
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				err = repository.ErrPackfileNotFound
-			}
-			return nil, err
-		}
-		return fp, nil
-	case storage.StorageResourceState:
+		return s.packfiles.GetRange(mac, rg)
+	case integration.StorageResourceState:
 		if rg != nil {
 			return nil, errors.ErrUnsupported
 		}
 		return s.states.Get(mac)
-	case storage.StorageResourceLock:
+	case integration.StorageResourceLock:
 		if rg != nil {
 			return nil, errors.ErrUnsupported
 		}
@@ -213,48 +206,28 @@ func (s *Store) Get(ctx context.Context, res storage.StorageResource, mac object
 	}
 }
 
-func (s *Store) Delete(ctx context.Context, res storage.StorageResource, mac objects.MAC) error {
+func (s *Store) Delete(ctx context.Context, res integration.StorageResource, _ integration.StorageFlag, mac integration.MAC) error {
 	switch res {
-	case storage.StorageResourcePackfile:
+	case integration.StorageResourcePackfile:
 		return s.packfiles.Remove(mac)
-	case storage.StorageResourceState:
+	case integration.StorageResourceState:
 		return s.states.Remove(mac)
-	case storage.StorageResourceLock:
+	case integration.StorageResourceLock:
 		return s.deleteLock(ctx, mac)
 	default:
 		return errors.ErrUnsupported
 	}
 }
 
-func (s *Store) getLocks(ctx context.Context) ([]objects.MAC, error) {
-	ret := make([]objects.MAC, 0)
-
-	entries, err := s.conn.ReadDirPlus(s.Path("locks"))
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		if entry.FileName == "." || entry.FileName == ".." || entry.IsDir() {
-			continue
-		}
-		lockID, err := hex.DecodeString(entry.FileName)
-		if err != nil || len(lockID) != 32 {
-			continue
-		}
-		ret = append(ret, objects.MAC(lockID))
-	}
-	return ret, nil
-}
-
-func (s *Store) putLock(ctx context.Context, lockID objects.MAC, rd io.Reader) (int64, error) {
+func (s *Store) putLock(ctx context.Context, lockID integration.MAC, rd io.Reader) (int64, error) {
 	locksDir := s.Path("locks")
 	return writeFileAtomic(s.conn, path.Join(locksDir, hex.EncodeToString(lockID[:])), locksDir, 0o600, rd)
 }
 
-func (s *Store) getLock(ctx context.Context, lockID objects.MAC) (io.ReadCloser, error) {
+func (s *Store) getLock(ctx context.Context, lockID integration.MAC) (io.ReadCloser, error) {
 	return s.conn.OpenReader(path.Join(s.Path("locks"), hex.EncodeToString(lockID[:])))
 }
 
-func (s *Store) deleteLock(ctx context.Context, lockID objects.MAC) error {
+func (s *Store) deleteLock(ctx context.Context, lockID integration.MAC) error {
 	return s.conn.Remove(path.Join(s.Path("locks"), hex.EncodeToString(lockID[:])))
 }
