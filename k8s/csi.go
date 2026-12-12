@@ -518,13 +518,15 @@ func keyOf(r *integration.Record) ackKey {
 	return ackKey{r.Pathname, r.IsXattr, r.XattrName, r.XattrType}
 }
 
-func filter(ctx context.Context, imp integration.Importer, Records chan<- *integration.Record, Results <-chan *integration.Result, done func(), fn func(*integration.Record) *integration.Record) error {
+func filter(ctx context.Context, imp integration.Importer, m *mux, done func(), fn func(*integration.Record) *integration.Record) error {
 	var (
-		size    = max(cap(Records), cap(Results), 2)
+		size    = max(cap(m.records), 2)
 		records = make(chan *integration.Record, size)
 		results = make(chan *integration.Result, size)
 		retch   = make(chan error, 1)
+		rt      = newRoute()
 	)
+	defer close(rt.quit)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -558,7 +560,7 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 			out chan<- *integration.Record
 		)
 		if next != nil {
-			out = Records
+			out = m.records
 		} else if !eof {
 			in = records
 		}
@@ -574,14 +576,11 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 				results <- record.Ok()
 			} else {
 				inflight[keyOf(next)] = record
+				m.expect(next, rt)
 			}
 		case out <- next:
 			next = nil
-		case result, ok := <-Results:
-			if !ok {
-				return abort(fmt.Errorf("result channel early closed: %w",
-					context.Cause(ctx)))
-			}
+		case result := <-rt.results:
 			key := keyOf(&result.Record)
 			record, found := inflight[key]
 			if !found {
@@ -590,6 +589,9 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 			}
 			delete(inflight, key)
 			results <- &integration.Result{Record: *record, Err: result.Err}
+		case <-m.gone:
+			return abort(fmt.Errorf("result channel early closed: %w",
+				context.Cause(ctx)))
 		case <-ctx.Done():
 			return abort(context.Cause(ctx))
 		}
@@ -599,7 +601,7 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 	return <-retch
 }
 
-func (k *k8s) consume(ctx context.Context, cert *tls.Certificate, peer [32]byte, dest, proto, podpath, prefix string, records chan<- *integration.Record, results <-chan *integration.Result, done func()) error {
+func (k *k8s) consume(ctx context.Context, cert *tls.Certificate, peer [32]byte, dest, proto, podpath, prefix string, m *mux, done func()) error {
 	if prefix == "" {
 		prefix = "/"
 	}
@@ -630,7 +632,7 @@ func (k *k8s) consume(ctx context.Context, cert *tls.Certificate, peer [32]byte,
 	}
 	defer func() { _ = importer.Close(ctx) }()
 
-	err = filter(ctx, importer, records, results, done, func(record *integration.Record) *integration.Record {
+	err = filter(ctx, importer, m, done, func(record *integration.Record) *integration.Record {
 		if proto == "block" {
 			newrecord := *record
 			newrecord.Pathname = path.Join(prefix, record.Pathname)
@@ -722,7 +724,7 @@ func waitForward(ctx context.Context, ready <-chan struct{}, errc <-chan error) 
 	}
 }
 
-func (k *k8s) podBackup(ctx context.Context, fp *fspod, prefix string, records chan<- *integration.Record, results <-chan *integration.Result, done func()) error {
+func (k *k8s) podBackup(ctx context.Context, fp *fspod, prefix string, m *mux, done func()) error {
 	url, stop, err := k.urlFor(ctx, fp.pod)
 	if err != nil {
 		return err
@@ -736,7 +738,7 @@ func (k *k8s) podBackup(ctx context.Context, fp *fspod, prefix string, records c
 		proto, path = "block", blockPath
 	}
 
-	return k.consume(ctx, fp.cert, fp.peer, url, proto, path, prefix, records, results, done)
+	return k.consume(ctx, fp.cert, fp.peer, url, proto, path, prefix, m, done)
 }
 
 func (k *k8s) podRestore(ctx context.Context, fp *fspod, records <-chan *integration.Record, results chan<- *integration.Result) error {
@@ -782,7 +784,7 @@ func (k *k8s) podRestore(ctx context.Context, fp *fspod, records <-chan *integra
 	return exporter.Export(ctx, nil, records, results)
 }
 
-func (k *k8s) backupPvc(ctx context.Context, ns, name string, records chan<- *integration.Record, results <-chan *integration.Result, done func()) error {
+func (k *k8s) backupPvc(ctx context.Context, ns, name string, m *mux) error {
 	var (
 		pvc *corev1.PersistentVolumeClaim
 		err error
@@ -824,7 +826,7 @@ func (k *k8s) backupPvc(ctx context.Context, ns, name string, records chan<- *in
 	}
 	defer k.delpod(ctx, fp.pod)
 
-	return k.podBackup(ctx, fp, "/", records, results, done)
+	return k.podBackup(ctx, fp, "/", m, m.Close)
 }
 
 func (k *k8s) restorePvc(ctx context.Context, ns, name string, records <-chan *integration.Record, results chan<- *integration.Result) error {
