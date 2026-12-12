@@ -10,6 +10,7 @@ import (
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -112,6 +113,35 @@ func TestSkipRestoreRestoredPVC(t *testing.T) {
 	reason, err = k.skipRestore(pvc, metav1.ObjectMeta{Namespace: "other", Name: "data1"})
 	require.NoError(t, err)
 	require.Empty(t, reason)
+}
+
+func TestVolumesOf(t *testing.T) {
+	t.Parallel()
+
+	pvc := func(ns, name string, phase corev1.PersistentVolumeClaimPhase, generated bool) corev1.PersistentVolumeClaim {
+		p := corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Status:     corev1.PersistentVolumeClaimStatus{Phase: phase},
+		}
+		if generated {
+			p.Labels = map[string]string{"plakar.io/generated-resource": "true"}
+		}
+		return p
+	}
+
+	volumes := volumesOf([]corev1.PersistentVolumeClaim{
+		pvc("test", "data", corev1.ClaimBound, false),
+		pvc("test", "pending", corev1.ClaimPending, false),
+		pvc("test", "from-snap-x", corev1.ClaimBound, true),
+		pvc("other", "db", corev1.ClaimBound, false),
+	})
+
+	var dirs []string
+	for _, v := range volumes {
+		require.Nil(t, v.snapshot, v.dir)
+		dirs = append(dirs, v.dir)
+	}
+	require.Equal(t, []string{"/test/pvc/data", "/other/pvc/db"}, dirs)
 }
 
 func TestStreamVolumesRecordsFailures(t *testing.T) {

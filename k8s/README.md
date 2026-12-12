@@ -20,8 +20,10 @@ or without.
   - `read` adds `DAC_READ_SEARCH`
   - `full` adds `DAC_OVERRIDE`, `CHOWN`, `FOWNER` and `FSETID`
 - `node_affinity`: optional, used only for PVC and VM disk backups and restores.  Node affinity of the kubelet pod, written as the YAML or JSON body of a pod's `spec.affinity.nodeAffinity`.
-- `labels`: optional, used only for configuration backup.  Limits the manifests to backup to the ones matching the given labels.
-- `volume_snapshot_class`: required for CSI-based PVC backups.  It's the volume snapshot class to use.
+- `labels`: optional, used only for `k8s:` backups.  Limits the manifests, and the PVCs and VMs whose data is backed up, to the ones matching the given labels.
+- `volume_snapshot_class`: the volume snapshot class to use for CSI-based PVC backups.  Required for `k8s+csi:`, and for `k8s:` unless `data` or `csi` is `false`.
+- `data`: optional, used only for `k8s:` backups.  Defaults to `true`: the data of the PVCs is backed up along with the manifests.  `false` backs up the manifests only, without the `pvc` directories.
+- `csi`: optional, used only for `k8s:` backups with data.  Defaults to `true`: each PVC is backed up from a CSI snapshot, and the disks of a VM from a VirtualMachineSnapshot.  `false` backs up the live PVCs instead: they must not be mounted elsewhere as ReadWriteOnce, and the data may change while it is read.
 - `ignore_resources`: optional, used only for configuration restore.  Semicolon-separated list of `group/Kind` to leave out of the restore.
 
 plakar's ignore patterns (`-ignore` and `-ignore-file`) are honoured on PVC and VM
@@ -73,13 +75,22 @@ back allowed, so verify against the identity the rules are written for:
 
 ## Examples
 
-Backup all the resources applied to a kubernetes cluster:
+Backup the `foo` namespace, its resources and the data of its PVCs and
+VMs:
 
-	$ plakar backup k8s:/
+	$ plakar backup -o volume_snapshot_class=my-snapclass k8s:/foo
 
-Same as before but only for the resources in the `foo` namespace:
+The snapshot is laid out so that a restore applies everything in order:
+the cluster-scoped manifests, then the PVCs filled with their data, then
+the resources that mount them.
 
-	$ plakar backup k8s:/foo
+	/.cluster/<Kind.version.group>/<name>.yaml
+	/<namespace>/pvc/<name>/config.yaml
+	/<namespace>/pvc/<name>/data/...
+	/<namespace>/resources/<Kind.version.group>/<name>.yaml
+
+Leave out the namespace to back up the whole cluster: each namespace
+can then be restored on its own, from `abcd:/<namespace>`.
 
 Restore all the `StatefulSet`s in the `foo` namespace:
 
@@ -93,6 +104,14 @@ backed up from:
 The namespace is created if missing, and cluster-scoped resources are
 left out.  References to the old namespace *inside* the objects, like
 the subjects of a RoleBinding, are not rewritten.
+
+Backup only the resources applied to a kubernetes cluster:
+
+	$ plakar backup -o data=false k8s:/
+
+Restore all the `StatefulSet`s in the `foo` namespace from it:
+
+	$ plakar restore -to k8s: abcd:/foo/resources/StatefulSet.v1.apps
 
 Backup the PVC `my-pvc` in the `storage` namespace:
 

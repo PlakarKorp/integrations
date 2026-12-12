@@ -15,7 +15,10 @@ import (
 	"github.com/PlakarKorp/integrations/k8s/tee"
 	vs "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kvcorev1 "kubevirt.io/api/core/v1"
+	snapshotv1beta1 "kubevirt.io/api/snapshot/v1beta1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -108,8 +111,8 @@ func volumePath(pathname string) (string, string, bool) {
 	return "", "", false
 }
 
-// volume is a PVC to back up under dir, from a clone of snapshot.  err is
-// why it can't be backed up.
+// volume is a PVC to back up under dir: from a clone of snapshot if
+// there's one, live otherwise.  err is why it can't be backed up.
 type volume struct {
 	dir      string
 	pvc      *corev1.PersistentVolumeClaim
@@ -122,11 +125,15 @@ func (k *k8s) backupVolume(ctx context.Context, v volume, m *mux, sent func()) e
 		return v.err
 	}
 
-	pvc, err := k.pvcFromSnap(ctx, v.pvc.Namespace, v.snapshot, v.pvc)
-	if err != nil {
-		return fmt.Errorf("failed to clone %s: %w", v.dir, err)
+	pvc := v.pvc
+	if v.snapshot != nil {
+		clone, err := k.pvcFromSnap(ctx, v.pvc.Namespace, v.snapshot, v.pvc)
+		if err != nil {
+			return fmt.Errorf("failed to clone %s: %w", v.dir, err)
+		}
+		defer k.delpvc(ctx, clone)
+		pvc = clone
 	}
-	defer k.delpvc(ctx, pvc)
 
 	// manually fill the TypeMeta since it's left empty by
 	// client-go.  Also, we need to recreate the original
@@ -209,4 +216,146 @@ func (k *k8s) streamVolumes(ctx context.Context, volumes []volume, m *mux) error
 	m.Close()
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// backupVolumes backs up the data of the bound PVCs as /<ns>/pvc/<name>.
+func (k *k8s) backupVolumes(ctx context.Context, m *mux) error {
+	list, err := k.clientset.CoreV1().PersistentVolumeClaims(k.namespace).
+		List(ctx, metav1.ListOptions{LabelSelector: k.labels})
+	if err != nil {
+		return fmt.Errorf("failed to list the PVCs: %w", err)
+	}
+
+	volumes := volumesOf(list.Items)
+
+	if k.csi {
+		cleanup := k.snapshotVolumes(ctx, volumes)
+		defer cleanup()
+	}
+
+	// the failed volumes are recorded as errors, the others are fine
+	if err := k.streamVolumes(ctx, volumes, m); err != nil {
+		log.Printf("failed to back up some PVCs: %s", err)
+	}
+	return ctx.Err()
+}
+
+// volumesOf picks the PVCs whose data is backed up: the bound ones, except
+// those we generated for another backup.
+func volumesOf(pvcs []corev1.PersistentVolumeClaim) []volume {
+	var volumes []volume
+	for i := range pvcs {
+		pvc := &pvcs[i]
+		if pvc.Labels["plakar.io/generated-resource"] == "true" {
+			continue
+		}
+		if pvc.Status.Phase != corev1.ClaimBound {
+			log.Printf("skipping the data of pvc %s/%s: %s",
+				pvc.Namespace, pvc.Name, pvc.Status.Phase)
+			continue
+		}
+		volumes = append(volumes, volume{
+			dir: path.Join("/", pvc.Namespace, "pvc", pvc.Name),
+			pvc: pvc,
+		})
+	}
+	return volumes
+}
+
+// snapshotVolumes sets the snapshot of each volume, or its error.  The
+// disks of a VM come from a VirtualMachineSnapshot, to be consistent with
+// each other; the other PVCs get a VolumeSnapshot each.  cleanup deletes
+// them all.
+func (k *k8s) snapshotVolumes(ctx context.Context, volumes []volume) (cleanup func()) {
+	var (
+		mu       sync.Mutex
+		vmsnaps  []*snapshotv1beta1.VirtualMachineSnapshot
+		volsnaps []*vs.VolumeSnapshot
+	)
+	cleanup = func() {
+		for _, s := range volsnaps {
+			k.delsnap(ctx, s)
+		}
+		for _, s := range vmsnaps {
+			k.delvmsnap(ctx, s)
+		}
+	}
+
+	byName := make(map[string]*volume, len(volumes))
+	for i := range volumes {
+		v := &volumes[i]
+		byName[v.pvc.Namespace+"/"+v.pvc.Name] = v
+	}
+
+	var vms []kvcorev1.VirtualMachine
+	list, err := k.kubevirtClient.KubevirtV1().VirtualMachines(k.namespace).
+		List(ctx, metav1.ListOptions{LabelSelector: k.labels})
+	switch {
+	case apierrors.IsNotFound(err):
+		// no kubevirt
+	case err != nil:
+		log.Printf("failed to list the VMs, snapshotting their disks one by one: %s", err)
+	default:
+		vms = list.Items
+	}
+
+	for _, vm := range vms {
+		var disks []*volume
+		for _, vol := range vm.Spec.Template.Spec.Volumes {
+			if v := byName[vm.Namespace+"/"+claimOf(vol)]; v != nil {
+				disks = append(disks, v)
+			}
+		}
+		if len(disks) == 0 {
+			continue
+		}
+
+		vmsnap, content, err := k.snapshotvm(ctx, vm.Namespace, vm.Name)
+		if vmsnap != nil {
+			vmsnaps = append(vmsnaps, vmsnap)
+		}
+		var snapped []diskBackup
+		if err == nil {
+			snapped, err = k.gendisksnap(ctx, vmsnap, content)
+		}
+		if err != nil {
+			for _, v := range disks {
+				v.err = fmt.Errorf("failed to snapshot vm %s/%s: %w",
+					vm.Namespace, vm.Name, err)
+			}
+			continue
+		}
+
+		for _, disk := range snapped {
+			if v := byName[vm.Namespace+"/"+disk.origPVC.Name]; v != nil {
+				v.snapshot = disk.snapshot
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, max(k.opts.MaxConcurrency, 1))
+	for i := range volumes {
+		v := &volumes[i]
+		if v.snapshot != nil || v.err != nil {
+			continue
+		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			snap, err := k.gensnap(ctx, v.pvc.Namespace, v.pvc.Name)
+			if err != nil {
+				v.err = fmt.Errorf("failed to snapshot pvc %s/%s: %w",
+					v.pvc.Namespace, v.pvc.Name, err)
+				return
+			}
+			mu.Lock()
+			volsnaps = append(volsnaps, snap)
+			mu.Unlock()
+			v.snapshot = snap
+		})
+	}
+	wg.Wait()
+	return cleanup
 }

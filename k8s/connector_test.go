@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/PlakarKorp/integration-sdk"
+	"github.com/PlakarKorp/integration-sdk/location"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -403,4 +404,57 @@ func TestNewRemoteHostRequiresKubeconfig(t *testing.T) {
 		"location": "k8s://cluster.example/ns",
 	}, false)
 	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestNewData(t *testing.T) {
+	t.Parallel()
+
+	newImporter := func(t *testing.T, params map[string]string) (*k8s, error) {
+		t.Helper()
+		params["location"] = "k8s://cluster.example/test"
+		params["kubeconfig"] = testKubeconf
+		return New(t.Context(), &integration.Options{}, "k8s", params, false)
+	}
+	ack := location.FLAG_STREAM | location.FLAG_NEEDACK
+
+	t.Run("backs up the data from snapshots by default", func(t *testing.T) {
+		k, err := newImporter(t, map[string]string{"volume_snapshot_class": "snap"})
+		require.NoError(t, err)
+		require.Equal(t, "/test", k.Root())
+		require.Equal(t, ack, k.Flags()&ack)
+	})
+
+	t.Run("needs a snapshot class for csi", func(t *testing.T) {
+		_, err := newImporter(t, map[string]string{})
+		require.ErrorContains(t, err, "volume_snapshot_class")
+	})
+
+	t.Run("backs up the live PVCs without csi", func(t *testing.T) {
+		k, err := newImporter(t, map[string]string{"csi": "false"})
+		require.NoError(t, err)
+		require.Equal(t, "/test", k.Root())
+		require.Equal(t, ack, k.Flags()&ack)
+	})
+
+	t.Run("backs up the manifests only without data", func(t *testing.T) {
+		k, err := newImporter(t, map[string]string{"data": "false"})
+		require.NoError(t, err)
+		require.Equal(t, "/test", k.Root())
+		require.Zero(t, k.Flags()&ack)
+	})
+
+	t.Run("rejects a bad boolean", func(t *testing.T) {
+		_, err := newImporter(t, map[string]string{"data": "maybe"})
+		require.ErrorContains(t, err, `bad data "maybe"`)
+	})
+
+	t.Run("does not apply to the exporter", func(t *testing.T) {
+		k, err := New(t.Context(), &integration.Options{}, "k8s", map[string]string{
+			"location":   "k8s://cluster.example/test",
+			"kubeconfig": testKubeconf,
+		}, true)
+		require.NoError(t, err)
+		require.Zero(t, k.Flags()&ack)
+		require.NotZero(t, k.Flags()&location.FLAG_WALKDIRORDER)
+	})
 }
