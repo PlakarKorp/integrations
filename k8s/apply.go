@@ -269,16 +269,33 @@ func (k *k8s) restoreConfig(ctx context.Context, records <-chan *integration.Rec
 
 	for record := range records {
 		volpath, rest, isVolume := volumePath(record.Pathname)
-		if currentpath != "" && strings.HasPrefix(record.Pathname, currentpath+"/") {
+		under := strings.TrimSuffix(currentpath, "/") + "/"
+
+		var readErr error
+		switch {
+		case currentpath != "" && strings.HasPrefix(record.Pathname, under):
 			// whatever its name, it's in the volume being restored
 			volpath, rest, isVolume = currentpath,
-				strings.TrimPrefix(record.Pathname, currentpath+"/"), true
+				strings.TrimPrefix(record.Pathname, under), true
+
+		case !isVolume && record.Err == nil:
+			// a restore started below <ns>/pvc strips it from the
+			// paths, only the content tells.
+			var ok bool
+			if ok, readErr = isVolumeConfig(record); ok {
+				volpath, rest, isVolume = path.Dir(record.Pathname), "config.yaml", true
+			}
 		}
 
 		if current != nil && volpath != currentpath {
 			if err := finish(); err != nil {
 				log.Printf("failed to restore the data of %s: %s", currentpath, err)
 			}
+		}
+
+		if readErr != nil {
+			results <- record.Error(readErr)
+			continue
 		}
 
 		if isVolume {
