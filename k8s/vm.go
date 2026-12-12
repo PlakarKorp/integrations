@@ -15,7 +15,6 @@ import (
 	"github.com/PlakarKorp/integration-sdk"
 	sdkclient "github.com/PlakarKorp/integration-sdk/client"
 	"github.com/PlakarKorp/integrations/k8s/mtls"
-	"github.com/PlakarKorp/integrations/k8s/tee"
 	vs "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
@@ -496,9 +495,8 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 
 	var (
 		vmconf     []byte
-		currentexp *tee.Exporter
+		current    *volumeRestore
 		currentvol string
-		prefix     string
 	)
 
 	for record := range records {
@@ -536,8 +534,8 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 
 		if rest == "config.yaml" {
 			// new pvc.
-			if currentexp != nil {
-				if err := currentexp.Wait(); err != nil {
+			if current != nil {
+				if err := current.wait(); err != nil {
 					// small lie: this record is not even
 					// considered, yet we're acknowleging
 					// for good measure, while returning an
@@ -545,50 +543,17 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 					results <- record.Ok()
 					return err
 				}
-				currentexp = nil
+				current = nil
 			}
 
-			b, err := io.ReadAll(record.Reader)
+			var err error
+			current, err = k.startVolume(ctx, record, ns, path.Join("/", vol, "data"))
 			if err != nil {
-				err = fmt.Errorf("failed to read %q: %w", record.Pathname, err)
 				results <- record.Error(err)
 				return err
 			}
 
-			pvc, err := pvcfrom(b)
-			if err != nil {
-				err = fmt.Errorf("failed to parse %q as pvc: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			// apply() is going to remap the manifest
-			// anyway, keep track of the right namespace.
-			pvc.Namespace = ns
-
-			b, err = yaml.Marshal(pvc)
-			if err != nil {
-				err = fmt.Errorf("failed to marshal %q as pvc: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			if err := k.apply(ctx, record.Pathname, bytes.NewReader(b)); err != nil {
-				err = fmt.Errorf("failed to apply pvc %q: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			exp, err := k.exporterfor(ctx, pvc)
-			if err != nil {
-				err = fmt.Errorf("failed to apply pvc %q: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			currentexp = tee.New(ctx, exp)
 			currentvol = vol
-			prefix = path.Join("/", vol, "data")
 			results <- record.Ok()
 			continue
 		}
@@ -604,31 +569,21 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 			return err
 		}
 
-		if currentexp == nil {
+		if current == nil {
 			err := fmt.Errorf("missing PVC config.yaml before data for volume %s", vol)
 			results <- record.Error(err)
 			return err
 		}
 
-		pathname := strings.TrimPrefix(record.Pathname, prefix)
-		newrecord := *record
-		newrecord.Pathname = pathname
-		newrecord.FileInfo.Lname = path.Base(pathname)
-
-		res, err := currentexp.Push(&newrecord)
+		res, err := current.push(record)
+		results <- res
 		if err != nil {
-			results <- record.Error(err)
 			return err
-		}
-
-		results <- &integration.Result{Record: *record, Err: res.Err}
-		if res.Err != nil {
-			return res.Err
 		}
 	}
 
-	if currentexp != nil {
-		if err := currentexp.Wait(); err != nil {
+	if current != nil {
+		if err := current.wait(); err != nil {
 			return fmt.Errorf("failed to close exporter for pvc %s: %w", currentvol, err)
 		}
 	}
