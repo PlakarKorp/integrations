@@ -10,6 +10,10 @@ import (
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integrations/k8s/tee"
+	vs "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	"golang.org/x/sync/errgroup"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -100,4 +104,80 @@ func volumePath(pathname string) (string, string, bool) {
 		}
 	}
 	return "", "", false
+}
+
+// volume is a PVC to back up under dir, from a clone of snapshot.
+type volume struct {
+	dir      string
+	pvc      *corev1.PersistentVolumeClaim
+	snapshot *vs.VolumeSnapshot
+}
+
+func (k *k8s) backupVolume(ctx context.Context, v volume, m *mux, sent func()) error {
+	pvc, err := k.pvcFromSnap(ctx, v.pvc.Namespace, v.snapshot, v.pvc)
+	if err != nil {
+		return fmt.Errorf("failed to clone %s: %w", v.dir, err)
+	}
+	defer k.delpvc(ctx, pvc)
+
+	// manually fill the TypeMeta since it's left empty by
+	// client-go.  Also, we need to recreate the original
+	// claim, not the clone we're backing up.
+	orig := *v.pvc
+	orig.TypeMeta = metav1.TypeMeta{
+		APIVersion: "v1",
+		Kind:       "PersistentVolumeClaim",
+	}
+
+	content, err := yaml.Marshal(&orig)
+	if err != nil {
+		return fmt.Errorf("failed to marshal %s config: %w", v.dir, err)
+	}
+
+	pathname := path.Join(v.dir, "config.yaml")
+	if err := manifest(ctx, m, pathname, content); err != nil {
+		return fmt.Errorf("failed to write %s: %w", pathname, err)
+	}
+
+	fp, err := k.fsServer(ctx, "backup", pvc.Namespace, pvc, true)
+	if err != nil {
+		return fmt.Errorf("failed to create the pod for %s: %w", v.dir, err)
+	}
+	defer k.delpod(ctx, fp.pod)
+
+	if err := k.podBackup(ctx, fp, path.Join(v.dir, "data"), m, sent); err != nil {
+		return fmt.Errorf("failed to back up %s: %w", v.dir, err)
+	}
+	return nil
+}
+
+// streamVolumes backs up the volumes one after the other, then closes m
+// and waits for all of them.
+func (k *k8s) streamVolumes(ctx context.Context, volumes []volume, m *mux) error {
+	g, gctx := errgroup.WithContext(ctx)
+	for _, v := range volumes {
+		if gctx.Err() != nil {
+			break
+		}
+
+		sent := make(chan struct{})
+		done := make(chan struct{})
+		g.Go(func() error {
+			defer close(done)
+			return k.backupVolume(gctx, v, m, func() { close(sent) })
+		})
+
+		// Start the next volume as soon as this one sent
+		// everything: kloset may batch its results and until
+		// more records come.  Wait for it even on error:
+		// closing Records while it's still sending would
+		// panic.
+		select {
+		case <-sent:
+		case <-done:
+		}
+	}
+
+	m.Close()
+	return g.Wait()
 }
