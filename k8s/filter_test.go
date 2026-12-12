@@ -7,6 +7,7 @@ import (
 	"path"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -172,6 +173,33 @@ func TestFilter(t *testing.T) {
 			"/disk2", "/disk2/disk.img",
 			"/disk3", "/disk3/disk.img",
 		}, s.paths())
+	})
+
+	t.Run("keeps acking while kloset is blocked on an ack", func(t *testing.T) {
+		names := make([]string, 100)
+		for i := range names {
+			names[i] = "/" + strconv.Itoa(i)
+		}
+		imp := &fakeImporter{records: mkrecords(names...)}
+		s := newSink(t, 0)
+
+		require.NoError(t, filter(t.Context(), imp, s.Records, s.Results, keep))
+		require.Equal(t, names, s.paths())
+		require.EqualValues(t, len(names), imp.acked.Load())
+	})
+
+	t.Run("fails when kloset closes the results early", func(t *testing.T) {
+		imp := &fakeImporter{records: mkrecords("/a", "/b", "/c")}
+		Records := make(chan *integration.Record)
+		Results := make(chan *integration.Result)
+
+		go func() {
+			<-Records
+			close(Results)
+		}()
+
+		err := filter(t.Context(), imp, Records, Results, keep)
+		require.ErrorContains(t, err, "result channel early closed")
 	})
 
 	t.Run("does not leak its drain goroutine", func(t *testing.T) {

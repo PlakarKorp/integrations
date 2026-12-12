@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/PlakarKorp/integration-sdk"
@@ -513,66 +512,69 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 		records = make(chan *integration.Record, size)
 		results = make(chan *integration.Result, size)
 		retch   = make(chan error, 1)
-		done    = make(chan struct{})
-		drained = make(chan struct{})
-
-		sent uint64
-		recv atomic.Uint64
 	)
 
-	// count the results so we know when kloset is done with this
-	// importer.
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case result, ok := <-Results:
-				if !ok {
-					close(drained)
-					return
-				}
-				results <- result
-				recv.Add(1)
-			}
-		}
-	}()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	// run the importer as well
 	go func() {
 		_, err := imp.Import(ctx, records, results)
 		retch <- err
 	}()
 
-	// the actual records filtering
-	for record := range records {
-		if ret := fn(record); ret != nil {
-			sent++
-			Records <- ret
-		} else {
-			results <- record.Ok()
+	// the importer may be blocked sending a record: drain them.
+	abort := func(err error) error {
+		cancel()
+		close(results)
+		for range records {
+		}
+		<-retch
+		return err
+	}
+
+	var (
+		next    *integration.Record
+		pending int
+		eof     bool
+	)
+	for !eof || next != nil || pending > 0 {
+		// Keep at most one record to avoid unbounded memory usage,
+		// and either receive or send it.  Always check for acks
+		// though.  Remember that nil channel blocks forever.
+		var (
+			in  <-chan *integration.Record
+			out chan<- *integration.Record
+		)
+		if next != nil {
+			out = Records
+		} else if !eof {
+			in = records
+		}
+
+		select {
+		case record, ok := <-in:
+			if !ok {
+				eof = true
+			} else if next = fn(record); next == nil {
+				results <- record.Ok()
+			}
+		case out <- next:
+			next = nil
+			pending++
+		case result, ok := <-Results:
+			if !ok {
+				return abort(fmt.Errorf("result channel early closed: %w",
+					context.Cause(ctx)))
+			}
+			results <- result
+			pending--
+		case <-ctx.Done():
+			return abort(context.Cause(ctx))
 		}
 	}
 
-	// wait for the processing of all records, then yield Import()
-	// return value
-	for {
-		if sent == recv.Load() {
-			close(done)
-			close(results)
-			return <-retch
-		}
-		select {
-		case <-drained:
-			close(results)
-			<-retch
-			if sent == recv.Load() {
-				return nil
-			}
-			return fmt.Errorf("result channel early closed: %w", context.Cause(ctx))
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	close(results)
+	return <-retch
 }
 
 func (k *k8s) consume(ctx context.Context, cert *tls.Certificate, peer [32]byte, dest, proto, podpath, prefix string, records chan<- *integration.Record, results <-chan *integration.Result) error {
