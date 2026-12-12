@@ -76,7 +76,7 @@ func NewImporter(ctx context.Context, opts *integration.Options, proto string, c
 func (e *etcd) Origin() string        { return e.origin }
 func (e *etcd) Type() string          { return "etcd" }
 func (e *etcd) Root() string          { return "/" }
-func (e *etcd) Flags() location.Flags { return location.FLAG_NEEDACK }
+func (e *etcd) Flags() location.Flags { return location.FLAG_NEEDACK | location.FLAG_NOCACHE }
 
 func (e *etcd) Ping(ctx context.Context) error {
 	// maybe we can even avoid this since NewImporter already does
