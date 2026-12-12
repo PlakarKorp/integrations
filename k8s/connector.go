@@ -403,7 +403,6 @@ func (k *k8s) Flags() location.Flags {
 	}
 	if k.proto == "k8s+vm" {
 		flags |= location.FLAG_WALKDIRORDER
-		flags |= location.FLAG_NOCACHE
 	}
 	return flags
 }
