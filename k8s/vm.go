@@ -227,23 +227,52 @@ func manifest(ctx context.Context, m *mux, pathname string, content []byte) erro
 	}))
 }
 
-func (k *k8s) backupVM(ctx context.Context, ns, name string, m *mux) error {
+// snapshotvm takes a VirtualMachineSnapshot of the VM and returns it with
+// its content.  The snapshot, if not nil, has to be deleted even on error.
+func (k *k8s) snapshotvm(ctx context.Context, ns, name string) (*snapshotv1beta1.VirtualMachineSnapshot, *snapshotv1beta1.VirtualMachineSnapshotContent, error) {
 	vms, err := k.genvmsnap(ctx, ns, name)
 	if err != nil {
-		return fmt.Errorf("failed to snapshot vm %s/%s: %w", ns, name, err)
+		return nil, nil, fmt.Errorf("failed to snapshot vm %s/%s: %w", ns, name, err)
 	}
-	defer k.delvmsnap(ctx, vms)
 
 	if err := consistentvm(vms); err != nil {
 		log.Printf("VirtualMachineSnapshot %s/%s is not application-consistent: %s",
 			ns, name, err)
 	}
 
+	if vms.Status == nil || vms.Status.VirtualMachineSnapshotContentName == nil {
+		return vms, nil, fmt.Errorf("virtualmachinesnapshot %s/%s has no content",
+			ns, vms.Name)
+	}
+
 	contentName := *vms.Status.VirtualMachineSnapshotContentName
 	content, err := k.kubevirtClient.SnapshotV1beta1().VirtualMachineSnapshotContents(ns).
 		Get(ctx, contentName, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("failed to get virtualmachinesnapshotcontent %s/%s: %w", ns, contentName, err)
+		return vms, nil, fmt.Errorf("failed to get virtualmachinesnapshotcontent %s/%s: %w", ns, contentName, err)
+	}
+	return vms, content, nil
+}
+
+// claimOf is the PVC backing a VM volume, if any.  A DataVolume's PVC has
+// its name.
+func claimOf(vol kvcorev1.Volume) string {
+	switch {
+	case vol.PersistentVolumeClaim != nil:
+		return vol.PersistentVolumeClaim.ClaimName
+	case vol.DataVolume != nil:
+		return vol.DataVolume.Name
+	}
+	return ""
+}
+
+func (k *k8s) backupVM(ctx context.Context, ns, name string, m *mux) error {
+	vms, content, err := k.snapshotvm(ctx, ns, name)
+	if vms != nil {
+		defer k.delvmsnap(ctx, vms)
+	}
+	if err != nil {
+		return err
 	}
 
 	disks, err := k.gendisksnap(ctx, vms, content)
