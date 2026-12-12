@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -358,4 +359,25 @@ func (k *k8s) snapshotVolumes(ctx context.Context, volumes []volume) (cleanup fu
 	}
 	wg.Wait()
 	return cleanup
+}
+
+// isVolumeConfig tells whether record is the config.yaml of a volume: a PVC
+// manifest outside of the resources.  It reads record, which must not carry
+// an error, and leaves it to be read again.
+func isVolumeConfig(record *integration.Record) (bool, error) {
+	if path.Base(record.Pathname) != "config.yaml" || record.IsXattr ||
+		!record.FileInfo.Lmode.IsRegular() ||
+		slices.Contains(strings.Split(record.Pathname, "/"), "resources") {
+		return false, nil
+	}
+
+	b, err := io.ReadAll(record.Reader)
+	_ = record.Reader.Close()
+	if err != nil {
+		return false, fmt.Errorf("failed to read %q: %w", record.Pathname, err)
+	}
+	record.Reader = io.NopCloser(bytes.NewReader(b))
+
+	_, err = pvcfrom(b)
+	return err == nil, nil
 }

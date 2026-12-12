@@ -94,6 +94,68 @@ func TestRestoreConfigRejectsDataWithoutConfig(t *testing.T) {
 	require.ErrorContains(t, results[0].Err, "no config.yaml for /test/pvc/data1")
 }
 
+func TestIsVolumeConfig(t *testing.T) {
+	t.Parallel()
+
+	const pvc = `
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data1
+  namespace: test
+`
+	const cm = `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config
+  namespace: test
+`
+
+	for _, tc := range []struct {
+		pathname, content string
+		want              bool
+	}{
+		// restored from <ns>/pvc/<name> and from <ns>/pvc
+		{"/config.yaml", pvc, true},
+		{"/data1/config.yaml", pvc, true},
+
+		{"/config.yaml", cm, false},
+		{"/data1/other.yaml", pvc, false},
+		{"/test/resources/PersistentVolumeClaim.v1/config.yaml", pvc, false},
+		{"/resources/PersistentVolumeClaim.v1/config.yaml", pvc, false},
+	} {
+		record := yamlRecord(tc.pathname, tc.content)
+		ok, err := isVolumeConfig(record)
+		require.NoError(t, err, tc.pathname)
+		require.Equal(t, tc.want, ok, tc.pathname)
+
+		// still readable for whoever handles it
+		b, err := io.ReadAll(record.Reader)
+		require.NoError(t, err, tc.pathname)
+		require.Equal(t, tc.content, string(b), tc.pathname)
+	}
+}
+
+func TestRestoreConfigAppliesConfigMapNamedConfig(t *testing.T) {
+	t.Parallel()
+
+	k := newApplyTestK8s()
+	captured := interceptApply(fakeDynamic(k), "configmaps")
+
+	results, err := runRestoreConfig(t, k, yamlRecord("/config.yaml", `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config
+  namespace: test
+`))
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Err)
+	require.Equal(t, "config", captured.name)
+}
+
 func TestSkipRestoreRestoredPVC(t *testing.T) {
 	t.Parallel()
 

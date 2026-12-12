@@ -105,6 +105,11 @@ The namespace is created if missing, and cluster-scoped resources are
 left out.  References to the old namespace *inside* the objects, like
 the subjects of a RoleBinding, are not rewritten.
 
+Restore only the `data` PVC of `foo`, along with its data, as the `bar`
+namespace:
+
+	$ plakar restore -to k8s:/bar abcd:/foo/pvc/data
+
 Backup only the resources applied to a kubernetes cluster:
 
 	$ plakar backup -o data=false k8s:/
