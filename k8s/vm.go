@@ -577,6 +577,9 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 
 		res, err := current.push(record)
 		results <- res
+		if err == nil {
+			err = res.Err
+		}
 		if err != nil {
 			return err
 		}
