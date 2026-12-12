@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"path"
 	"runtime"
 	"slices"
@@ -58,7 +59,8 @@ func mkrecords(pathnames ...string) []*integration.Record {
 	return out
 }
 
-// sink simulates kloset: it reads the records and acks all of them.
+// sink simulates kloset: workers read the records and ack each of them.
+// With more than one worker the acks come back out of order.
 type sink struct {
 	Records chan *integration.Record
 	Results chan *integration.Result
@@ -67,32 +69,39 @@ type sink struct {
 	seen []string
 
 	stop    chan struct{}
-	drained chan struct{}
+	workers sync.WaitGroup
 	once    sync.Once
 }
 
-func newSink(t *testing.T, size int) *sink {
+func newSink(t *testing.T, size, workers int) *sink {
 	s := &sink{
 		Records: make(chan *integration.Record, size),
 		Results: make(chan *integration.Result, size),
 		stop:    make(chan struct{}),
-		drained: make(chan struct{}),
 	}
 
-	go func() {
-		defer close(s.drained)
-		for {
-			select {
-			case <-s.stop:
-				return
-			case record := <-s.Records:
-				s.mu.Lock()
-				s.seen = append(s.seen, record.Pathname)
-				s.mu.Unlock()
-				s.Results <- record.Ok()
+	for range workers {
+		s.workers.Go(func() {
+			for {
+				select {
+				case <-s.stop:
+					return
+				case record := <-s.Records:
+					s.mu.Lock()
+					s.seen = append(s.seen, record.Pathname)
+					s.mu.Unlock()
+					if workers > 1 {
+						time.Sleep(time.Duration(rand.IntN(100)) * time.Microsecond)
+					}
+					select {
+					case <-s.stop:
+						return
+					case s.Results <- record.Ok():
+					}
+				}
 			}
-		}
-	}()
+		})
+	}
 
 	t.Cleanup(s.close)
 	return s
@@ -101,7 +110,7 @@ func newSink(t *testing.T, size int) *sink {
 func (s *sink) close() {
 	s.once.Do(func() {
 		close(s.stop)
-		<-s.drained
+		s.workers.Wait()
 	})
 }
 
@@ -116,7 +125,7 @@ func TestFilter(t *testing.T) {
 
 	t.Run("forwards the records the callback keeps", func(t *testing.T) {
 		imp := &fakeImporter{records: mkrecords("/a", "/b")}
-		s := newSink(t, 4)
+		s := newSink(t, 4, 1)
 
 		err := filter(t.Context(), imp, s.Records, s.Results, nil, func(record *integration.Record) *integration.Record {
 			out := *record
@@ -131,7 +140,7 @@ func TestFilter(t *testing.T) {
 
 	t.Run("acks the records the callback drops without forwarding them", func(t *testing.T) {
 		imp := &fakeImporter{records: mkrecords("/", "/a")}
-		s := newSink(t, 4)
+		s := newSink(t, 4, 1)
 
 		err := filter(t.Context(), imp, s.Records, s.Results, nil, func(record *integration.Record) *integration.Record {
 			if record.Pathname == "/" {
@@ -148,13 +157,13 @@ func TestFilter(t *testing.T) {
 
 	t.Run("yields the importer's error", func(t *testing.T) {
 		imp := &fakeImporter{records: mkrecords("/a"), err: errors.New("boom")}
-		s := newSink(t, 4)
+		s := newSink(t, 4, 1)
 
 		require.ErrorContains(t, filter(t.Context(), imp, s.Records, s.Results, nil, keep), "boom")
 	})
 
 	t.Run("leaves the shared channels alone once it returns", func(t *testing.T) {
-		s := newSink(t, 2)
+		s := newSink(t, 2, 1)
 
 		for _, disk := range []string{"/disk1", "/disk2", "/disk3"} {
 			imp := &fakeImporter{records: mkrecords("/", "/disk.img")}
@@ -175,13 +184,43 @@ func TestFilter(t *testing.T) {
 		}, s.paths())
 	})
 
+	t.Run("runs back to back between manifests like a vm backup", func(t *testing.T) {
+		names := make([]string, 50)
+		for i := range names {
+			names[i] = "/" + strconv.Itoa(i)
+		}
+		s := newSink(t, 2, 4)
+
+		var want []string
+		for _, disk := range []string{"/disk1", "/disk2", "/disk3"} {
+			config := path.Join(disk, "config.yaml")
+			require.NoError(t, manifest(s.Records, s.Results, config, []byte("x")))
+			want = append(want, config)
+
+			imp := &fakeImporter{records: mkrecords(names...)}
+			err := filter(t.Context(), imp, s.Records, s.Results, nil, func(record *integration.Record) *integration.Record {
+				out := *record
+				out.Pathname = path.Join(disk, "data", record.Pathname)
+				return &out
+			})
+			require.NoError(t, err, "disk %s", disk)
+			require.EqualValues(t, len(names), imp.acked.Load(), "disk %s", disk)
+
+			for _, name := range names {
+				want = append(want, path.Join(disk, "data", name))
+			}
+		}
+
+		require.ElementsMatch(t, want, s.paths())
+	})
+
 	t.Run("keeps acking while kloset is blocked on an ack", func(t *testing.T) {
 		names := make([]string, 100)
 		for i := range names {
 			names[i] = "/" + strconv.Itoa(i)
 		}
 		imp := &fakeImporter{records: mkrecords(names...)}
-		s := newSink(t, 0)
+		s := newSink(t, 0, 1)
 
 		require.NoError(t, filter(t.Context(), imp, s.Records, s.Results, nil, keep))
 		require.Equal(t, names, s.paths())
@@ -226,7 +265,7 @@ func TestFilter(t *testing.T) {
 	})
 
 	t.Run("does not leak its drain goroutine", func(t *testing.T) {
-		s := newSink(t, 2)
+		s := newSink(t, 2, 1)
 
 		before := runtime.NumGoroutine()
 		for range 3 {
