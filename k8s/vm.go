@@ -215,34 +215,30 @@ func vmconfig(content *snapshotv1beta1.VirtualMachineSnapshotContent) ([]byte, e
 	return yaml.Marshal(&vm)
 }
 
-func manifest(records chan<- *integration.Record, results <-chan *integration.Result, pathname string, content []byte) error {
-	records <- integration.NewRecord(pathname, "", integration.FileInfo{
+// manifest sends content as pathname.  It doesn't wait for the result:
+// kloset may hold it back until more records come.
+func manifest(ctx context.Context, m *mux, pathname string, content []byte) error {
+	return m.send(ctx, integration.NewRecord(pathname, "", integration.FileInfo{
 		Lname:    path.Base(pathname),
 		Lsize:    int64(len(content)),
 		Lmode:    0644,
 		LmodTime: time.Now(),
 	}, nil, func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(content)), nil
-	})
-
-	res, ok := <-results
-	if !ok {
-		return fmt.Errorf("results channel closed while waiting for an ack for %s", pathname)
-	}
-	return res.Err
+	}))
 }
 
-func (k *k8s) backupDisk(ctx context.Context, ns, prefix string, pvc *corev1.PersistentVolumeClaim, records chan<- *integration.Record, results <-chan *integration.Result) error {
+func (k *k8s) backupDisk(ctx context.Context, ns, prefix string, pvc *corev1.PersistentVolumeClaim, m *mux) error {
 	fp, err := k.fsServer(ctx, "backup", ns, pvc, true)
 	if err != nil {
 		return fmt.Errorf("failed to create the pod: %w", err)
 	}
 	defer k.delpod(ctx, fp.pod)
 
-	return k.podBackup(ctx, fp, prefix, records, results, nil)
+	return k.podBackup(ctx, fp, prefix, m, nil)
 }
 
-func (k *k8s) backupVM(ctx context.Context, ns, name string, records chan<- *integration.Record, results <-chan *integration.Result) error {
+func (k *k8s) backupVM(ctx context.Context, ns, name string, m *mux) error {
 	vms, err := k.genvmsnap(ctx, ns, name)
 	if err != nil {
 		return fmt.Errorf("failed to snapshot vm %s/%s: %w", ns, name, err)
@@ -271,7 +267,7 @@ func (k *k8s) backupVM(ctx context.Context, ns, name string, records chan<- *int
 		return fmt.Errorf("failed to extract vm config: %w", err)
 	}
 
-	if err := manifest(records, results, "/vm.yaml", cfg); err != nil {
+	if err := manifest(ctx, m, "/vm.yaml", cfg); err != nil {
 		return fmt.Errorf("failed to write /vm.yaml: %w", err)
 	}
 
@@ -298,13 +294,13 @@ func (k *k8s) backupVM(ctx context.Context, ns, name string, records chan<- *int
 		}
 
 		pathname := path.Join("/", disk.volumeName, "config.yaml")
-		if err := manifest(records, results, pathname, content); err != nil {
+		if err := manifest(ctx, m, pathname, content); err != nil {
 			k.delpvc(ctx, pvc)
 			return fmt.Errorf("failed to write %s: %w", pathname, err)
 		}
 
 		prefix := path.Join("/", disk.volumeName, "data")
-		if err := k.backupDisk(ctx, ns, prefix, pvc, records, results); err != nil {
+		if err := k.backupDisk(ctx, ns, prefix, pvc, m); err != nil {
 			k.delpvc(ctx, pvc)
 			return fmt.Errorf("failed to back up disk %q: %w", disk.volumeName, err)
 		}
