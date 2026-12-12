@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +22,7 @@ import (
 type fakeImporter struct {
 	records []*integration.Record
 	err     error
-	acked   atomic.Uint64
+	acked   []string
 }
 
 func (f *fakeImporter) Origin() string              { return "test" }
@@ -41,8 +40,8 @@ func (f *fakeImporter) Import(ctx context.Context, records chan<- *integration.R
 		}
 	}()
 
-	for range results {
-		f.acked.Add(1)
+	for result := range results {
+		f.acked = append(f.acked, result.Record.Pathname)
 	}
 	return nil, f.err
 }
@@ -135,7 +134,8 @@ func TestFilter(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, []string{"/disk/a", "/disk/b"}, s.paths())
-		require.EqualValues(t, 2, imp.acked.Load())
+		// the importer gets the results for its own records
+		require.ElementsMatch(t, []string{"/a", "/b"}, imp.acked)
 	})
 
 	t.Run("acks the records the callback drops without forwarding them", func(t *testing.T) {
@@ -152,7 +152,7 @@ func TestFilter(t *testing.T) {
 
 		// only /a reached kloset, but the importer saw both
 		require.Equal(t, []string{"/a"}, s.paths())
-		require.EqualValues(t, 2, imp.acked.Load())
+		require.ElementsMatch(t, []string{"/", "/a"}, imp.acked)
 	})
 
 	t.Run("yields the importer's error", func(t *testing.T) {
@@ -174,7 +174,7 @@ func TestFilter(t *testing.T) {
 				return &out
 			})
 			require.NoError(t, err, "disk %s", disk)
-			require.EqualValues(t, 2, imp.acked.Load(), "disk %s", disk)
+			require.Len(t, imp.acked, 2, "disk %s", disk)
 		}
 
 		require.Equal(t, []string{
@@ -204,7 +204,7 @@ func TestFilter(t *testing.T) {
 				return &out
 			})
 			require.NoError(t, err, "disk %s", disk)
-			require.EqualValues(t, len(names), imp.acked.Load(), "disk %s", disk)
+			require.Len(t, imp.acked, len(names), "disk %s", disk)
 
 			for _, name := range names {
 				want = append(want, path.Join(disk, "data", name))
@@ -224,7 +224,7 @@ func TestFilter(t *testing.T) {
 
 		require.NoError(t, filter(t.Context(), imp, s.Records, s.Results, nil, keep))
 		require.Equal(t, names, s.paths())
-		require.EqualValues(t, len(names), imp.acked.Load())
+		require.Len(t, imp.acked, len(names))
 	})
 
 	t.Run("calls done before waiting for results held back until Records closes", func(t *testing.T) {
@@ -247,7 +247,7 @@ func TestFilter(t *testing.T) {
 		done := func() { once.Do(func() { close(Records) }) }
 
 		require.NoError(t, filter(t.Context(), imp, Records, Results, done, keep))
-		require.EqualValues(t, 3, imp.acked.Load())
+		require.Len(t, imp.acked, 3)
 	})
 
 	t.Run("fails when kloset closes the results early", func(t *testing.T) {
@@ -262,6 +262,20 @@ func TestFilter(t *testing.T) {
 
 		err := filter(t.Context(), imp, Records, Results, nil, keep)
 		require.ErrorContains(t, err, "result channel early closed")
+	})
+
+	t.Run("fails on a result for a record it did not forward", func(t *testing.T) {
+		imp := &fakeImporter{records: mkrecords("/a", "/b")}
+		Records := make(chan *integration.Record)
+		Results := make(chan *integration.Result, 1)
+
+		go func() {
+			<-Records
+			Results <- mkrecords("/elsewhere")[0].Ok()
+		}()
+
+		err := filter(t.Context(), imp, Records, Results, nil, keep)
+		require.ErrorContains(t, err, "unexpected result for /elsewhere")
 	})
 
 	t.Run("does not leak its drain goroutine", func(t *testing.T) {
