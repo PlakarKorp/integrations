@@ -2,10 +2,13 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/PlakarKorp/integration-sdk"
 )
+
+var errMuxClosed = errors.New("records already closed")
 
 // mux shares kloset's Records and Results among multiple sources of a
 // backup.  Each source gets back the results for the records it
@@ -18,7 +21,11 @@ type mux struct {
 
 	mu     sync.Mutex
 	routes map[ackKey]*route
-	closed bool
+
+	// not mu: send holds it while blocked on Records, which kloset
+	// only drains once dispatch got its results through.
+	closing sync.RWMutex
+	closed  bool
 
 	// closed once kloset closes Results
 	gone chan struct{}
@@ -78,8 +85,15 @@ func (m *mux) expect(r *integration.Record, rt *route) {
 	m.mu.Unlock()
 }
 
-// send sends r without waiting for its result.
+// send sends r without waiting for its result.  It fails once m is closed.
 func (m *mux) send(ctx context.Context, r *integration.Record) error {
+	m.closing.RLock()
+	defer m.closing.RUnlock()
+
+	if m.closed {
+		return errMuxClosed
+	}
+
 	select {
 	case m.records <- r:
 		return nil
@@ -91,8 +105,8 @@ func (m *mux) send(ctx context.Context, r *integration.Record) error {
 // Close closes Records, so kloset flushes what it holds back.  Call it as
 // soon as nothing else will be sent; calling it again is a no-op.
 func (m *mux) Close() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.closing.Lock()
+	defer m.closing.Unlock()
 
 	if !m.closed {
 		m.closed = true

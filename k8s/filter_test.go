@@ -332,3 +332,18 @@ func TestFilter(t *testing.T) {
 			"a goroutine is still running after filter() returned")
 	})
 }
+
+func TestMuxSendAfterClose(t *testing.T) {
+	t.Parallel()
+
+	Records := make(chan *integration.Record, 1)
+	Results := make(chan *integration.Result)
+	defer close(Results)
+
+	m := newMux(Records, Results)
+	m.Close()
+	m.Close()
+
+	err := m.send(t.Context(), mkrecords("/a")[0])
+	require.ErrorIs(t, err, errMuxClosed)
+}
