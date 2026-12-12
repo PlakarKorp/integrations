@@ -3,15 +3,17 @@ package k8s
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integrations/k8s/tee"
 	vs "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
-	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
@@ -106,14 +108,20 @@ func volumePath(pathname string) (string, string, bool) {
 	return "", "", false
 }
 
-// volume is a PVC to back up under dir, from a clone of snapshot.
+// volume is a PVC to back up under dir, from a clone of snapshot.  err is
+// why it can't be backed up.
 type volume struct {
 	dir      string
 	pvc      *corev1.PersistentVolumeClaim
 	snapshot *vs.VolumeSnapshot
+	err      error
 }
 
 func (k *k8s) backupVolume(ctx context.Context, v volume, m *mux, sent func()) error {
+	if v.err != nil {
+		return v.err
+	}
+
 	pvc, err := k.pvcFromSnap(ctx, v.pvc.Namespace, v.snapshot, v.pvc)
 	if err != nil {
 		return fmt.Errorf("failed to clone %s: %w", v.dir, err)
@@ -134,16 +142,18 @@ func (k *k8s) backupVolume(ctx context.Context, v volume, m *mux, sent func()) e
 		return fmt.Errorf("failed to marshal %s config: %w", v.dir, err)
 	}
 
-	pathname := path.Join(v.dir, "config.yaml")
-	if err := manifest(ctx, m, pathname, content); err != nil {
-		return fmt.Errorf("failed to write %s: %w", pathname, err)
-	}
-
 	fp, err := k.fsServer(ctx, "backup", pvc.Namespace, pvc, true)
 	if err != nil {
 		return fmt.Errorf("failed to create the pod for %s: %w", v.dir, err)
 	}
 	defer k.delpod(ctx, fp.pod)
+
+	// only once the data is reachable: a config.yaml without data
+	// would restore an empty PVC as if it were the backed up one.
+	pathname := path.Join(v.dir, "config.yaml")
+	if err := manifest(ctx, m, pathname, content); err != nil {
+		return fmt.Errorf("failed to write %s: %w", pathname, err)
+	}
 
 	if err := k.podBackup(ctx, fp, path.Join(v.dir, "data"), m, sent); err != nil {
 		return fmt.Errorf("failed to back up %s: %w", v.dir, err)
@@ -152,26 +162,44 @@ func (k *k8s) backupVolume(ctx context.Context, v volume, m *mux, sent func()) e
 }
 
 // streamVolumes backs up the volumes one after the other, then closes m
-// and waits for all of them.
+// and waits for all of them.  If a volume fails, don't stop the whole
+// operation, just send an error.  All the errors are returned joined
+// though.
 func (k *k8s) streamVolumes(ctx context.Context, volumes []volume, m *mux) error {
-	g, gctx := errgroup.WithContext(ctx)
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+
 	for _, v := range volumes {
-		if gctx.Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 
 		sent := make(chan struct{})
 		done := make(chan struct{})
-		g.Go(func() error {
+		wg.Go(func() {
 			defer close(done)
-			return k.backupVolume(gctx, v, m, func() { close(sent) })
+
+			err := k.backupVolume(ctx, v, m, func() { close(sent) })
+			if err == nil {
+				return
+			}
+
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+
+			if err := m.send(ctx, integration.NewError(v.dir, err)); err != nil {
+				log.Printf("failed to record the error for %s: %s", v.dir, err)
+			}
 		})
 
 		// Start the next volume as soon as this one sent
 		// everything: kloset may batch its results and until
-		// more records come.  Wait for it even on error:
-		// closing Records while it's still sending would
-		// panic.
+		// more records come.  Wait for it even if ctx is
+		// done, it may still be sending.
 		select {
 		case <-sent:
 		case <-done:
@@ -179,5 +207,6 @@ func (k *k8s) streamVolumes(ctx context.Context, volumes []volume, m *mux) error
 	}
 
 	m.Close()
-	return g.Wait()
+	wg.Wait()
+	return errors.Join(errs...)
 }
