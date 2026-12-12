@@ -506,6 +506,18 @@ func (k *k8s) delpod(ctx context.Context, pod *corev1.Pod) {
 	}
 }
 
+// until Record.ID is available, keep records in a map.
+type ackKey struct {
+	pathname  string
+	isXattr   bool
+	xattrName string
+	xattrType integration.Attribute
+}
+
+func keyOf(r *integration.Record) ackKey {
+	return ackKey{r.Pathname, r.IsXattr, r.XattrName, r.XattrType}
+}
+
 func filter(ctx context.Context, imp integration.Importer, Records chan<- *integration.Record, Results <-chan *integration.Result, done func(), fn func(*integration.Record) *integration.Record) error {
 	var (
 		size    = max(cap(Records), cap(Results), 2)
@@ -533,11 +545,11 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 	}
 
 	var (
-		next    *integration.Record
-		pending int
-		eof     bool
+		next     *integration.Record
+		inflight = map[ackKey]*integration.Record{}
+		eof      bool
 	)
-	for !eof || next != nil || pending > 0 {
+	for !eof || len(inflight) > 0 {
 		// Keep at most one record to avoid unbounded memory usage,
 		// and either receive or send it.  Always check for acks
 		// though.  Remember that nil channel blocks forever.
@@ -560,17 +572,24 @@ func filter(ctx context.Context, imp integration.Importer, Records chan<- *integ
 				}
 			} else if next = fn(record); next == nil {
 				results <- record.Ok()
+			} else {
+				inflight[keyOf(next)] = record
 			}
 		case out <- next:
 			next = nil
-			pending++
 		case result, ok := <-Results:
 			if !ok {
 				return abort(fmt.Errorf("result channel early closed: %w",
 					context.Cause(ctx)))
 			}
-			results <- result
-			pending--
+			key := keyOf(&result.Record)
+			record, found := inflight[key]
+			if !found {
+				return abort(fmt.Errorf("unexpected result for %s",
+					result.Record.Pathname))
+			}
+			delete(inflight, key)
+			results <- &integration.Result{Record: *record, Err: result.Err}
 		case <-ctx.Done():
 			return abort(context.Cause(ctx))
 		}
