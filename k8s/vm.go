@@ -17,6 +17,7 @@ import (
 	"github.com/PlakarKorp/integrations/k8s/mtls"
 	"github.com/PlakarKorp/integrations/k8s/tee"
 	vs "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	corev1 "k8s.io/api/core/v1"
@@ -228,14 +229,45 @@ func manifest(ctx context.Context, m *mux, pathname string, content []byte) erro
 	}))
 }
 
-func (k *k8s) backupDisk(ctx context.Context, ns, prefix string, pvc *corev1.PersistentVolumeClaim, m *mux) error {
+func (k *k8s) backupDisk(ctx context.Context, ns string, disk diskBackup, m *mux, sent func()) error {
+	pvc, err := k.pvcFromSnap(ctx, ns, disk.snapshot, disk.origPVC)
+	if err != nil {
+		return fmt.Errorf("failed to clone disk %q: %w", disk.volumeName, err)
+	}
+	defer k.delpvc(ctx, pvc)
+
+	// manually fill the TypeMeta since it's left empty by
+	// client-go.  Also, we need to recreate the original
+	// claim, not the clone we're backing up.
+	orig := *disk.origPVC
+	orig.TypeMeta = metav1.TypeMeta{
+		APIVersion: "v1",
+		Kind:       "PersistentVolumeClaim",
+	}
+
+	content, err := yaml.Marshal(&orig)
+	if err != nil {
+		return fmt.Errorf("failed to marshal disk %q config: %w",
+			disk.volumeName, err)
+	}
+
+	pathname := path.Join("/", disk.volumeName, "config.yaml")
+	if err := manifest(ctx, m, pathname, content); err != nil {
+		return fmt.Errorf("failed to write %s: %w", pathname, err)
+	}
+
 	fp, err := k.fsServer(ctx, "backup", ns, pvc, true)
 	if err != nil {
-		return fmt.Errorf("failed to create the pod: %w", err)
+		return fmt.Errorf("failed to create the pod for disk %q: %w",
+			disk.volumeName, err)
 	}
 	defer k.delpod(ctx, fp.pod)
 
-	return k.podBackup(ctx, fp, prefix, m, nil)
+	prefix := path.Join("/", disk.volumeName, "data")
+	if err := k.podBackup(ctx, fp, prefix, m, sent); err != nil {
+		return fmt.Errorf("failed to back up disk %q: %w", disk.volumeName, err)
+	}
+	return nil
 }
 
 func (k *k8s) backupVM(ctx context.Context, ns, name string, m *mux) error {
@@ -271,44 +303,31 @@ func (k *k8s) backupVM(ctx context.Context, ns, name string, m *mux) error {
 		return fmt.Errorf("failed to write /vm.yaml: %w", err)
 	}
 
+	g, gctx := errgroup.WithContext(ctx)
 	for _, disk := range disks {
-		pvc, err := k.pvcFromSnap(ctx, ns, disk.snapshot, disk.origPVC)
-		if err != nil {
-			return fmt.Errorf("failed to clone disk %q: %w", disk.volumeName, err)
+		if gctx.Err() != nil {
+			break
 		}
 
-		// manually fill the TypeMeta since it's left empty by
-		// client-go.  Also, we need to recreate the original
-		// claim, not the clone we're backing up.
-		orig := *disk.origPVC
-		orig.TypeMeta = metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "PersistentVolumeClaim",
-		}
+		sent := make(chan struct{})
+		done := make(chan struct{})
+		g.Go(func() error {
+			defer close(done)
+			return k.backupDisk(gctx, ns, disk, m, func() { close(sent) })
+		})
 
-		content, err := yaml.Marshal(&orig)
-		if err != nil {
-			k.delpvc(ctx, pvc)
-			return fmt.Errorf("failed to marshal disk %q config: %w",
-				disk.volumeName, err)
+		// Start the next disk as soon as this one sent everything:
+		// kloset may hold its results back until more records come.
+		// Wait for it even on error: closing Records while it's still
+		// sending would panic.
+		select {
+		case <-sent:
+		case <-done:
 		}
-
-		pathname := path.Join("/", disk.volumeName, "config.yaml")
-		if err := manifest(ctx, m, pathname, content); err != nil {
-			k.delpvc(ctx, pvc)
-			return fmt.Errorf("failed to write %s: %w", pathname, err)
-		}
-
-		prefix := path.Join("/", disk.volumeName, "data")
-		if err := k.backupDisk(ctx, ns, prefix, pvc, m); err != nil {
-			k.delpvc(ctx, pvc)
-			return fmt.Errorf("failed to back up disk %q: %w", disk.volumeName, err)
-		}
-
-		k.delpvc(ctx, pvc)
 	}
 
-	return nil
+	m.Close()
+	return g.Wait()
 }
 
 // restorablepvc transforms the given pvc into something that we can

@@ -17,6 +17,7 @@ import (
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 )
 
 type fakeImporter struct {
@@ -240,6 +241,36 @@ func TestFilter(t *testing.T) {
 		}
 
 		require.ElementsMatch(t, want, s.paths())
+	})
+
+	t.Run("chains sources while kloset holds every result back", func(t *testing.T) {
+		names := numbered(50)
+		s := newSink(t, 2, 4, 1000)
+		m := newMux(s.Records, s.Results)
+
+		var (
+			g    errgroup.Group
+			imps []*fakeImporter
+		)
+		for _, disk := range []string{"/disk1", "/disk2", "/disk3"} {
+			require.NoError(t, manifest(t.Context(), m, path.Join(disk, "config.yaml"), []byte("x")))
+
+			imp := &fakeImporter{records: mkrecords(names...)}
+			imps = append(imps, imp)
+
+			sent := make(chan struct{})
+			g.Go(func() error {
+				return filter(t.Context(), imp, m, func() { close(sent) }, under(path.Join(disk, "data")))
+			})
+			<-sent
+		}
+		m.Close()
+
+		require.NoError(t, g.Wait())
+		for _, imp := range imps {
+			require.ElementsMatch(t, names, imp.acked)
+		}
+		require.Len(t, s.paths(), 3*(1+len(names)))
 	})
 
 	t.Run("keeps acking while kloset is blocked on an ack", func(t *testing.T) {
