@@ -239,7 +239,7 @@ func (k *k8s) backupDisk(ctx context.Context, ns, prefix string, pvc *corev1.Per
 	}
 	defer k.delpod(ctx, fp.pod)
 
-	return k.podBackup(ctx, fp, prefix, records, results)
+	return k.podBackup(ctx, fp, prefix, records, results, nil)
 }
 
 func (k *k8s) backupVM(ctx context.Context, ns, name string, records chan<- *integration.Record, results <-chan *integration.Result) error {
