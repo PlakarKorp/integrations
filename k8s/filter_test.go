@@ -118,7 +118,7 @@ func TestFilter(t *testing.T) {
 		imp := &fakeImporter{records: mkrecords("/a", "/b")}
 		s := newSink(t, 4)
 
-		err := filter(t.Context(), imp, s.Records, s.Results, func(record *integration.Record) *integration.Record {
+		err := filter(t.Context(), imp, s.Records, s.Results, nil, func(record *integration.Record) *integration.Record {
 			out := *record
 			out.Pathname = "/disk" + record.Pathname
 			return &out
@@ -133,7 +133,7 @@ func TestFilter(t *testing.T) {
 		imp := &fakeImporter{records: mkrecords("/", "/a")}
 		s := newSink(t, 4)
 
-		err := filter(t.Context(), imp, s.Records, s.Results, func(record *integration.Record) *integration.Record {
+		err := filter(t.Context(), imp, s.Records, s.Results, nil, func(record *integration.Record) *integration.Record {
 			if record.Pathname == "/" {
 				return nil
 			}
@@ -150,7 +150,7 @@ func TestFilter(t *testing.T) {
 		imp := &fakeImporter{records: mkrecords("/a"), err: errors.New("boom")}
 		s := newSink(t, 4)
 
-		require.ErrorContains(t, filter(t.Context(), imp, s.Records, s.Results, keep), "boom")
+		require.ErrorContains(t, filter(t.Context(), imp, s.Records, s.Results, nil, keep), "boom")
 	})
 
 	t.Run("leaves the shared channels alone once it returns", func(t *testing.T) {
@@ -159,7 +159,7 @@ func TestFilter(t *testing.T) {
 		for _, disk := range []string{"/disk1", "/disk2", "/disk3"} {
 			imp := &fakeImporter{records: mkrecords("/", "/disk.img")}
 
-			err := filter(t.Context(), imp, s.Records, s.Results, func(record *integration.Record) *integration.Record {
+			err := filter(t.Context(), imp, s.Records, s.Results, nil, func(record *integration.Record) *integration.Record {
 				out := *record
 				out.Pathname = path.Join(disk, record.Pathname)
 				return &out
@@ -183,9 +183,32 @@ func TestFilter(t *testing.T) {
 		imp := &fakeImporter{records: mkrecords(names...)}
 		s := newSink(t, 0)
 
-		require.NoError(t, filter(t.Context(), imp, s.Records, s.Results, keep))
+		require.NoError(t, filter(t.Context(), imp, s.Records, s.Results, nil, keep))
 		require.Equal(t, names, s.paths())
 		require.EqualValues(t, len(names), imp.acked.Load())
+	})
+
+	t.Run("calls done before waiting for results held back until Records closes", func(t *testing.T) {
+		imp := &fakeImporter{records: mkrecords("/a", "/b", "/c")}
+		Records := make(chan *integration.Record, 8)
+		Results := make(chan *integration.Result, 8)
+
+		// like kloset's cache stage: ack only once Records is closed
+		go func() {
+			var held []*integration.Record
+			for record := range Records {
+				held = append(held, record)
+			}
+			for _, record := range held {
+				Results <- record.Ok()
+			}
+		}()
+
+		var once sync.Once
+		done := func() { once.Do(func() { close(Records) }) }
+
+		require.NoError(t, filter(t.Context(), imp, Records, Results, done, keep))
+		require.EqualValues(t, 3, imp.acked.Load())
 	})
 
 	t.Run("fails when kloset closes the results early", func(t *testing.T) {
@@ -198,7 +221,7 @@ func TestFilter(t *testing.T) {
 			close(Results)
 		}()
 
-		err := filter(t.Context(), imp, Records, Results, keep)
+		err := filter(t.Context(), imp, Records, Results, nil, keep)
 		require.ErrorContains(t, err, "result channel early closed")
 	})
 
@@ -208,7 +231,7 @@ func TestFilter(t *testing.T) {
 		before := runtime.NumGoroutine()
 		for range 3 {
 			imp := &fakeImporter{records: mkrecords("/a", "/b")}
-			require.NoError(t, filter(t.Context(), imp, s.Records, s.Results, keep))
+			require.NoError(t, filter(t.Context(), imp, s.Records, s.Results, nil, keep))
 		}
 		s.close()
 

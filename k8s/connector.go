@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
@@ -450,13 +451,16 @@ func (k *k8s) Ping(ctx context.Context) error {
 }
 
 func (k *k8s) Import(ctx context.Context, records chan<- *integration.Record, results <-chan *integration.Result) (map[string]string, error) {
-	defer close(records)
+	// we need to close this deep in filter() if we don't fail
+	// earlier.
+	closeRecords := sync.OnceFunc(func() { close(records) })
+	defer closeRecords()
 
 	switch k.proto {
 	case "k8s":
 		return nil, k.walkResources(ctx, records)
 	case "k8s+pvc", "k8s+csi":
-		return nil, k.backupPvc(ctx, k.namespace, k.pvcName, records, results)
+		return nil, k.backupPvc(ctx, k.namespace, k.pvcName, records, results, closeRecords)
 	case "k8s+vm":
 		return nil, k.backupVM(ctx, k.namespace, k.vmName, records, results)
 	default:
