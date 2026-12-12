@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -69,6 +70,10 @@ func (k *k8s) skipRestore(gvk schema.GroupVersionKind, meta metav1.ObjectMeta) (
 		if !restore {
 			return fmt.Sprintf("filtered out group/kind: %s/%s", gvk.Group, gvk.Kind), nil
 		}
+	}
+
+	if gk == (schema.GroupKind{Kind: "PersistentVolumeClaim"}) && k.restoredPVCs[meta.Namespace+"/"+meta.Name] {
+		return "already restored along with its data", nil
 	}
 
 	// not restoring owned objects, since UIDs will be invalid and new ones should be re-created from resource owners
@@ -244,7 +249,71 @@ func (k *k8s) restoreConfig(ctx context.Context, records <-chan *integration.Rec
 		k.ensureNamespace(ctx, k.namespace)
 	}
 
+	// The data of a PVC is under /<ns>/pvc/<name>/, with
+	// config.yaml and data inside.  The walk order puts pvc
+	// before resources in each namespace, so the PVCs are filled
+	// before anything mounting them is applied.
+	var (
+		current     *volumeRestore
+		currentpath string
+		failed      error
+	)
+	finish := func() error {
+		if current == nil {
+			return nil
+		}
+		err := current.wait()
+		current = nil
+		return err
+	}
+
 	for record := range records {
+		volpath, rest, isVolume := volumePath(record.Pathname)
+		if currentpath != "" && strings.HasPrefix(record.Pathname, currentpath+"/") {
+			// whatever its name, it's in the volume being restored
+			volpath, rest, isVolume = currentpath,
+				strings.TrimPrefix(record.Pathname, currentpath+"/"), true
+		}
+
+		if current != nil && volpath != currentpath {
+			if err := finish(); err != nil {
+				log.Printf("failed to restore the data of %s: %s", currentpath, err)
+			}
+		}
+
+		if isVolume {
+			switch {
+			case rest == "config.yaml":
+				var err error
+				current, err = k.startVolume(ctx, record, k.namespace, path.Join(volpath, "data"))
+				currentpath, failed = volpath, err
+				if err != nil {
+					results <- record.Error(err)
+					continue
+				}
+				k.restoredPVCs[current.claim] = true
+				results <- record.Ok()
+
+			case volpath != currentpath:
+				results <- record.Error(fmt.Errorf("no config.yaml for %s before its data", volpath))
+
+			case failed != nil:
+				results <- record.Error(fmt.Errorf("pvc not restored: %w", failed))
+
+			case rest == "data":
+				// the root of the volume
+				results <- record.Ok()
+
+			default:
+				res, err := current.push(record)
+				results <- res
+				if err != nil {
+					failed = err
+				}
+			}
+			continue
+		}
+
 		if record.Err != nil || record.IsXattr || !record.FileInfo.Lmode.IsRegular() {
 			results <- record.Ok()
 			continue
@@ -258,5 +327,8 @@ func (k *k8s) restoreConfig(ctx context.Context, records <-chan *integration.Rec
 		results <- record.Ok()
 	}
 
+	if err := finish(); err != nil {
+		log.Printf("failed to restore the data of %s: %s", currentpath, err)
+	}
 	return nil
 }

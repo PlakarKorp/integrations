@@ -63,6 +63,10 @@ type k8s struct {
 	// objects already applied when remapping to a namespace, to
 	// warn about the ones collapsing onto each other.
 	remapped map[remapKey]string
+
+	// PVCs restored from their config.yaml, by "<ns>/<name>" in the
+	// backup: their manifest under resources is redundant.
+	restoredPVCs map[string]bool
 }
 
 func init() {
@@ -319,7 +323,8 @@ func New(
 		kubeletCapas:         capas,
 		nodeAffinity:         nodeAffinity,
 
-		remapped: make(map[remapKey]string),
+		remapped:     make(map[remapKey]string),
+		restoredPVCs: make(map[string]bool),
 	}, nil
 }
 
@@ -401,7 +406,7 @@ func (k *k8s) Flags() location.Flags {
 	if k.proto == "k8s+csi" || k.proto == "k8s+pvc" || k.proto == "k8s+vm" {
 		flags |= location.FLAG_STREAM | location.FLAG_NEEDACK
 	}
-	if k.proto == "k8s+vm" {
+	if k.proto == "k8s" || k.proto == "k8s+vm" {
 		flags |= location.FLAG_WALKDIRORDER
 	}
 	return flags
