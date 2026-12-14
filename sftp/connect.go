@@ -18,7 +18,6 @@ package sftp
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -60,25 +59,26 @@ func controlDir() (string, error) {
 	return dir, nil
 }
 
-// processNonce salts the control socket name of a connection that
-// presents no credential of its own.  Such a connection authenticates
-// with whatever the environment provides (an inherited agent, keys in
-// ~/.ssh), so nothing in its parameters tells it apart from any other
-// connection to the same host: a master it opens is reused within this
-// process only.
-var processNonce = func() []byte {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		panic(fmt.Sprintf("cannot generate control socket nonce: %v", err))
+// hasCredential tells whether a connection presents a credential of its
+// own.  One that does not authenticates with whatever the environment
+// provides (an inherited agent, keys in ~/.ssh), so nothing in its
+// parameters tells it apart from any other connection to the same host.
+func hasCredential(params map[string]string) bool {
+	if params["ssh_private_key"] != "" || params["ssh_auth_sock"] != "" {
+		return true
 	}
-	return b
-}()
+	if id := params["identity"]; id != "" {
+		if _, err := readIdentity(id); err == nil {
+			return true
+		}
+	}
+	return false
+}
 
 // controlKey hashes everything that decides which server a connection
 // talks to and who it is to that server.  Two connections share a
 // master only if they share a key, so the credential material itself is
-// part of it, not only the parameters that name it: a connection
-// without a key must not ride the master of one that had one.
+// part of it, not only the parameters that name it.
 func controlKey(endpoint *url.URL, params map[string]string) []byte {
 	h := sha256.New()
 	field := func(name, value string) {
@@ -91,28 +91,19 @@ func controlKey(endpoint *url.URL, params map[string]string) []byte {
 	field("host_key", params["host_key"])
 	field("insecure_ignore_host_key", params["insecure_ignore_host_key"])
 
-	credentialed := false
-
 	if key := params["ssh_private_key"]; key != "" {
 		field("ssh_private_key", key)
-		credentialed = true
 	}
 
 	if id := params["identity"]; id != "" {
 		field("identity", id)
 		if content, err := readIdentity(id); err == nil {
 			field("identity_content", string(content))
-			credentialed = true
 		}
 	}
 
 	if sock := params["ssh_auth_sock"]; sock != "" {
 		field("ssh_auth_sock", sock)
-		credentialed = true
-	}
-
-	if !credentialed {
-		field("nonce", string(processNonce))
 	}
 
 	return h.Sum(nil)
@@ -377,14 +368,17 @@ func Connect(endpoint *url.URL, params map[string]string) (*sftp.Client, error) 
 
 	args := sshArgs(endpoint, params, knownHostsFile)
 
-	// don't use the ControlMaster on windows
 	if runtime.GOOS == "windows" {
 		if err := checkParamSupportForWindows(params); err != nil {
 			return nil, err
 		}
+	}
 
+	// Windows has no ControlMaster.  A connection without a credential of
+	// its own could not tell its master from another's, and would leave
+	// one running after every run, so it dials directly too.
+	if runtime.GOOS == "windows" || !hasCredential(params) {
 		args = append(args, "-s", "--", host, "sftp")
-
 		return dial(args)
 	}
 

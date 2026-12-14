@@ -136,3 +136,39 @@ func TestConnectWrongUserRefused(t *testing.T) {
 	params["username"] = "nobody"
 	require.ErrorContains(t, connect(t, s.endpoint(), params), "Permission denied")
 }
+
+// A connector with no credential of its own authenticates with the ambient
+// agent.  It must not leave an ssh master behind, as nothing would ever
+// reuse it.
+func TestConnectWithoutCredentialLeavesNoMaster(t *testing.T) {
+	s := getServer(t)
+
+	sock := filepath.Join(runtimeDir, fmt.Sprintf("agent-%d.sock", testDirs.Add(1)))
+	agent := exec.Command("ssh-agent", "-D", "-a", sock)
+	require.NoError(t, agent.Start())
+	t.Cleanup(func() {
+		_ = agent.Process.Kill()
+		_ = agent.Wait()
+	})
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(sock)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+
+	add := exec.Command("ssh-add", s.identity)
+	add.Env = append(add.Environ(), "SSH_AUTH_SOCK="+sock)
+	out, err := add.CombinedOutput()
+	require.NoError(t, err, string(out))
+	t.Setenv("SSH_AUTH_SOCK", sock)
+
+	before, err := filepath.Glob(filepath.Join(runtimeDir, "plakar", "ssh", "*"))
+	require.NoError(t, err)
+
+	params := s.params()
+	delete(params, "identity")
+	require.NoError(t, connect(t, s.endpoint(), params))
+
+	after, err := filepath.Glob(filepath.Join(runtimeDir, "plakar", "ssh", "*"))
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}

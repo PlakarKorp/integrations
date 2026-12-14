@@ -416,30 +416,23 @@ func TestControlSock_AuthSockAndHostKeyBindSocket(t *testing.T) {
 	assert.NotEqual(t, controlSockFor(t, base), controlSockFor(t, pinned))
 }
 
-func TestControlSock_NoCredentialNeverReusesExistingSocket(t *testing.T) {
-	withControlDir(t)
+func TestHasCredential(t *testing.T) {
+	identity := filepath.Join(t.TempDir(), "id_ed25519")
+	require.NoError(t, os.WriteFile(identity, []byte("alice"), 0600))
 
-	credentialed := map[string]string{
-		"username":        "backup",
-		"ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nbob\n-----END OPENSSH PRIVATE KEY-----",
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+		want   bool
+	}{
+		{"private key", map[string]string{"ssh_private_key": "key"}, true},
+		{"agent socket", map[string]string{"ssh_auth_sock": "/run/agent"}, true},
+		{"readable identity", map[string]string{"identity": identity}, true},
+		{"unreadable identity", map[string]string{"identity": filepath.Join(t.TempDir(), "nope")}, false},
+		{"username and host key only", map[string]string{"username": "backup", "host_key": "example.com ssh-ed25519 AAAA"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, hasCredential(tc.params))
+		})
 	}
-	existing := controlSockFor(t, credentialed)
-	require.NoError(t, os.WriteFile(existing, nil, 0600))
-
-	anonymous := map[string]string{"username": "backup"}
-	assert.NotEqual(t, existing, controlSockFor(t, anonymous),
-		"a connector with no credential must not find the master of one that had one")
-
-	// An unreadable identity is no credential either.
-	missing := map[string]string{"username": "backup",
-		"identity": filepath.Join(t.TempDir(), "nope")}
-	assert.NotEqual(t, existing, controlSockFor(t, missing))
-
-	// Reuse is confined to this process: another process draws
-	// another nonce and lands on another socket.
-	inProcess := controlSockFor(t, anonymous)
-	saved := processNonce
-	t.Cleanup(func() { processNonce = saved })
-	processNonce = []byte("another-process-nonce")
-	assert.NotEqual(t, inProcess, controlSockFor(t, anonymous))
 }
