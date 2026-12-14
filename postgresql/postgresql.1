@@ -529,6 +529,14 @@ Directory containing the PostgreSQL client binaries
 When omitted, binaries are resolved via
 .Ev PATH .
 Useful when multiple PostgreSQL versions are installed.
+.It Ar fast_checkpoint
+Request an immediate checkpoint
+.Pq pg_basebackup -c fast
+(default:
+.Li false ) .
+By default the checkpoint is spread, which can delay the start of the
+backup by up to checkpoint_timeout * checkpoint_completion_target but
+avoids an I/O spike on the server.
 .It Ar ssl_mode
 SSL mode for the connection (default:
 .Li prefer ) .

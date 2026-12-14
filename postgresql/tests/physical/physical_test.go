@@ -40,3 +40,28 @@ func TestPhysicalBackup(t *testing.T) {
 	testhelpers.LsSnapshot(ctx, t, plakarContainer, "/var/backups", snapshots[0].ID)
 	testhelpers.CatFile(ctx, t, plakarContainer, "/var/backups", snapshots[0].ID, "/manifest.json")
 }
+
+// TestPhysicalBackupFastCheckpoint verifies that fast_checkpoint=true does
+// not wait for a spread checkpoint. With checkpoint_timeout=1h and dirty
+// buffers to flush, a spread checkpoint would take minutes.
+func TestPhysicalBackupFastCheckpoint(t *testing.T) {
+	ctx := context.Background()
+
+	net := testhelpers.NewNetwork(ctx, t)
+	pg := testhelpers.StartPostgresContainer(ctx, t, net, "postgres")
+	plakarContainer := testhelpers.StartPlakarContainer(ctx, t, net)
+
+	testhelpers.ExecOK(ctx, t, pg, "psql", "-U", "postgres", "-d", "testdb", "-c",
+		"ALTER SYSTEM SET checkpoint_timeout = '1h'")
+	testhelpers.ExecOK(ctx, t, pg, "psql", "-U", "postgres", "-d", "testdb", "-c",
+		"SELECT pg_reload_conf()")
+	testhelpers.ExecOK(ctx, t, pg, "psql", "-U", "postgres", "-d", "testdb", "-c",
+		"CREATE TABLE t AS SELECT g AS id FROM generate_series(1, 1000000) g")
+
+	testhelpers.ExecOK(ctx, t, plakarContainer, "plakar", "at", "/var/backups", "create", "-plaintext")
+	testhelpers.ExecOK(ctx, t, plakarContainer,
+		"timeout", "60",
+		"plakar", "at", "/var/backups", "backup", "-o", "fast_checkpoint=true",
+		"postgres+bin://postgres:secret@postgres",
+	)
+}
