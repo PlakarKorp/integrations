@@ -35,6 +35,11 @@
       "minLength": 1,
       "description": "Directory containing the PostgreSQL client binaries (pg_basebackup, psql). When omitted, binaries are resolved via $PATH."
     },
+    "fast_checkpoint": {
+      "type": "boolean",
+      "default": false,
+      "description": "Request an immediate checkpoint (pg_basebackup -c fast) instead of a spread one. The backup starts sooner at the cost of an I/O spike on the server."
+    },
     "ssl_mode": {
       "type": "string",
       "enum": ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"],
