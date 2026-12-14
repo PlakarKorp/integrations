@@ -148,6 +148,7 @@ func (inv *inventory) listNS(ctx context.Context, resources chan<- *integration.
 		for _, ns := range ns.Items {
 			resources <- &integration.InventoryEntry{
 				Class: integration.ResourceClassCompute,
+				Tags:  labelTags(ns.Labels),
 				URN:   "k8s:ns-" + ns.Name,
 				Name:  ns.Name,
 				Endpoints: []integration.HostEndpoint{{
@@ -195,6 +196,7 @@ func (inv *inventory) listPVCInNs(ctx context.Context, ns string, resources chan
 			resources <- &integration.InventoryEntry{
 				Class:    integration.ResourceClassBlockStorage,
 				SubClass: integration.ResourceSubClassPVC,
+				Tags:     labelTags(pvc.Labels),
 				URN:      "k8s:" + pvc.Namespace + ":" + pvc.Name,
 				Name:     pvc.Name,
 				Endpoints: []integration.HostEndpoint{{
@@ -244,6 +246,7 @@ func (inv *inventory) listVMInNs(ctx context.Context, ns string, resources chan<
 		for _, vm := range vms.Items {
 			resources <- &integration.InventoryEntry{
 				Class: integration.ResourceClassCompute,
+				Tags:  labelTags(vm.Labels),
 				URN:   "k8s:" + vm.Namespace + ":" + vm.Name + ":" + string(vm.UID),
 				Name:  vm.Name,
 				Endpoints: []integration.HostEndpoint{{
@@ -260,6 +263,25 @@ func (inv *inventory) listVMInNs(ctx context.Context, ns string, resources chan<
 	}
 
 	return nil
+}
+
+// labelTags reports labels as key=value tags.  Label keys cannot hold the
+// ':' of the control plane's plakar:<name> tags, so plakar.io/<name> stands
+// for them.
+func labelTags(labels map[string]string) []string {
+	if len(labels) == 0 {
+		return nil
+	}
+
+	tags := make([]string, 0, len(labels))
+	for k, v := range labels {
+		if name, ok := strings.CutPrefix(k, "plakar.io/"); ok {
+			k = "plakar:" + name
+		}
+		tags = append(tags, k+"="+v)
+	}
+	slices.Sort(tags)
+	return tags
 }
 
 func (inv *inventory) List(ctx context.Context, resources chan<- *integration.InventoryEntry) error {
