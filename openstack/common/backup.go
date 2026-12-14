@@ -110,6 +110,28 @@ func (c *Client) ReadCinderDisk(ctx context.Context, resolved ResolvedTransfer, 
 	return c.NewGlanceDisk(ctx, img, metadata, cleanup), nil
 }
 
+// ReadVolumeDirect attaches vol itself to host, with no snapshot and no
+// clone, and returns a raw disk read from the block device it turns up as.
+// vol belongs to the caller: cleanup detaches it and never deletes it. It
+// must be available: an in-use volume is being written to, and reading it
+// live would tear the disk.
+func (c *Client) ReadVolumeDirect(ctx context.Context, host *servers.Server, vol *volumes.Volume, cleanup *Cleanup) (*Disk, error) {
+	if vol.Status != statusAvailable {
+		return nil, fmt.Errorf("volume %q is %s: reading it without a snapshot needs it %s", vol.ID, vol.Status, statusAvailable)
+	}
+	block, err := c.cinder()
+	if err != nil {
+		return nil, err
+	}
+	cleanup.block, cleanup.volumeID, cleanup.borrowed = block, vol.ID, true
+
+	disk, err := c.NewCinderDisk(ctx, host, vol, CinderDiskMetadata(vol, nil), cleanup)
+	if err != nil {
+		return nil, fmt.Errorf("volume %q: %w", vol.ID, err)
+	}
+	return disk, nil
+}
+
 // ReadImageDisk returns a disk downloaded directly from img.
 func (c *Client) NewGlanceDisk(ctx context.Context, img *images.Image, metadata *DiskMetadata, cleanup *Cleanup) *Disk {
 	m := *metadata

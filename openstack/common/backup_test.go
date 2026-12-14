@@ -330,6 +330,96 @@ func TestReadVolumeEncrypted(t *testing.T) {
 	}
 }
 
+// Reading a volume in place.
+
+// The volume itself is attached and read, with nothing created; closing the
+// disk detaches it and leaves it there. The fake cloud fails the test on a
+// delete of a volume it did not create.
+func TestReadVolumeDirect(t *testing.T) {
+	cloud := keystonetest.NewCloud(t, "vol-1")
+	onCloud(cloud)
+	client := connectHost(t, cloud)
+	host, err := client.PreflightHost(t.Context())
+	require.NoError(t, err)
+
+	var cleanup Cleanup
+	disk, err := client.ReadVolumeDirect(t.Context(), host, sourceVolume(t, client), &cleanup)
+	require.NoError(t, err)
+	assert.Equal(t, DiskOriginCinder, disk.Metadata.Origin)
+	assert.Equal(t, "raw", disk.Metadata.DiskFormat)
+	assert.Equal(t, "vol-1", disk.Metadata.Volume.ID)
+	assert.Nil(t, disk.Metadata.Snapshot)
+	assert.Empty(t, cloud.Leftovers(), "no snapshot, clone or image")
+	assert.Equal(t, []string{"vol-1"}, cloud.Attached())
+
+	assert.Equal(t, cloud.Disk, readAndClose(t, disk))
+	assert.Empty(t, cloud.Attached())
+	assert.Equal(t, "available", sourceVolume(t, client).Status)
+
+	cleanup.Run(t.Context())
+	assert.Equal(t, "available", sourceVolume(t, client).Status)
+}
+
+// Whatever stops the read, cleanup detaches what was attached and never
+// deletes the volume.
+func TestReadVolumeDirectFails(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       string // the volume's status; available if empty
+		refuseAttach bool
+		noDevice     bool
+		wantErr      string
+	}{
+		{name: "in use", status: "in-use", wantErr: `volume "vol-1" is in-use: reading it without a snapshot needs it available`},
+		{name: "attach refused", refuseAttach: true, wantErr: `volume "vol-1": attaching to server "host-1"`},
+		{name: "no device", noDevice: true, wantErr: "no device for volume"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := keystonetest.NewCloud(t, "vol-1")
+			cloud.FailVolumeAttach = tt.refuseAttach
+			cloud.NoDevice = tt.noDevice
+			onCloud(cloud)
+			client := connectHost(t, cloud)
+			host, err := client.PreflightHost(t.Context())
+			require.NoError(t, err)
+			vol := sourceVolume(t, client)
+			if tt.status != "" {
+				vol.Status = tt.status
+			}
+
+			// The device wait's own timeout is a minute.
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			var cleanup Cleanup
+			_, err = client.ReadVolumeDirect(ctx, host, vol, &cleanup)
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Empty(t, cloud.Attached())
+
+			cleanup.Run(t.Context())
+			assert.Equal(t, "available", sourceVolume(t, client).Status)
+		})
+	}
+}
+
+// A volume read in place and never read is detached by cleanup, not deleted.
+func TestCleanupDetachesBorrowedVolume(t *testing.T) {
+	cloud := keystonetest.NewCloud(t, "vol-1")
+	onCloud(cloud)
+	client := connectHost(t, cloud)
+	host, err := client.PreflightHost(t.Context())
+	require.NoError(t, err)
+
+	var cleanup Cleanup
+	_, err = client.ReadVolumeDirect(t.Context(), host, sourceVolume(t, client), &cleanup)
+	require.NoError(t, err)
+	require.Equal(t, []string{"vol-1"}, cloud.Attached())
+
+	cleanup.Run(t.Context())
+	assert.Empty(t, cloud.Attached())
+	assert.Equal(t, "available", sourceVolume(t, client).Status)
+}
+
 // What a backup records before a failure is cleanup's to delete.
 func TestReadVolumeFailureLeavesCleanupToRun(t *testing.T) {
 	cloud := keystonetest.NewCloud(t, "vol-1")

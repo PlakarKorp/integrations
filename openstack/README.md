@@ -139,6 +139,21 @@ pass on. From a block device they are in the clear, as the hypervisor unlocks
 the volume for the server, and a restore lets Cinder encrypt them anew under
 the restored volume type.
 
+### Reading a volume in place
+
+With `openstack_snapshot=false`, the importer takes no snapshot and makes no
+clone: it attaches the volume itself to the host plakar runs on, reads it, and
+detaches it. It never deletes the volume. This is for volumes someone else
+has already prepared, e.g. a clone of a snapshot taken by another tool.
+
+- `openstack_transfer` must be `attach`: there is no Glance fallback, and an
+  attach that fails, or a device that never turns up, fails the backup.
+- The volume must be `available`. An in-use volume is refused rather than
+  read while it is written to.
+- The volume must be in the credential's project, as must the host.
+- `.METADATA.json` records that volume, with no snapshot, so a restore
+  recreates a volume shaped like it.
+
 ### Configuration
 
 The authentication keys of the inventory, plus:
@@ -147,6 +162,7 @@ The authentication keys of the inventory, plus:
 |-----|-------------|
 | `location` | `openstack-block://<volume-id>` |
 | `openstack_region` | The volume's region. Exactly one is required. |
+| `openstack_snapshot` | `true` (default) backs up a clone of a snapshot; `false` reads the volume in place (see above). |
 
 The credential needs Cinder snapshot, volume and upload-to-image rights, and
 Glance download and delete rights, on the volume's project. To read from a
