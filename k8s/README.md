@@ -135,6 +135,19 @@ Restore that same VM:
 	$ plakar restore -to k8s+vm: abcdef:
 
 
+## Inventory tags
+
+The inventory reports the labels of namespaces, PVCs and VMs as
+`key=value` tags.  Label keys cannot contain `:`, so a `plakar.io/`
+prefix is reported as `plakar:`.  To suggest a data class and an
+environment to the control plane:
+
+	$ kubectl label pvc my-data plakar.io/data-class=gold plakar.io/env=prod
+
+Namespaces given with `k8s_filter_namespaces` are not fetched, so they
+carry no tags.
+
+
 ## Caveats
 
 If an object belongs to the source cluster, it is not restored.  This
