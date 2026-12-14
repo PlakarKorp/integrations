@@ -61,7 +61,7 @@ func (f *FSImporter) walkDir_worker(jobs <-chan file, records chan<- *integratio
 		entrypath := toslash(p.path)
 		if filepath.Dir(p.path) == p.path {
 			// a volume root (C:\ or \\host\share) is named "\" by
-			// os.Lstat on windows, see walkDir_addPrefixDirectories.
+			// os.Lstat on windows.
 			fileinfo.Lname = path.Base(entrypath)
 		}
 
@@ -88,50 +88,5 @@ func (f *FSImporter) walkDir_worker(jobs <-chan file, records chan<- *integratio
 					return io.NopCloser(bytes.NewReader(data)), nil
 				})
 		}
-	}
-}
-
-func walkDir_addPrefixDirectories(root string, records chan<- *integration.Record) {
-	for {
-		var (
-			finfo      integration.FileInfo
-			target     string
-			recordpath = toslash(root)
-			newroot    = filepath.Dir(root)
-			isroot     = root == newroot
-		)
-
-		sb, err := os.Lstat(root)
-		if err != nil {
-			records <- integration.NewError(toslash(root), err)
-			finfo = integration.FileInfo{
-				Lname: filepath.Base(root),
-				Lmode: os.ModeDir | 0755,
-			}
-		} else {
-			finfo = integration.FileInfoFromStat(sb)
-			if isroot {
-				// this prevents on windows Lname from
-				// being / or \ for C:.
-				finfo.Lname = path.Base(recordpath)
-			}
-
-			// the root the user named can be a symlink, walked
-			// through its target: record where it points so the
-			// snapshot can be rooted there and the link restored.
-			if sb.Mode()&os.ModeSymlink != 0 {
-				target, err = os.Readlink(root)
-				if err != nil {
-					records <- integration.NewError(toslash(root), err)
-				}
-			}
-		}
-
-		records <- integration.NewRecord(recordpath, target, finfo, nil, nil)
-
-		if isroot {
-			break
-		}
-		root = newroot
 	}
 }
