@@ -153,10 +153,6 @@ func NewS3Exporter(ctx context.Context, opts *integration.Options, name string, 
 		return nil, err
 	}
 
-	if parsed.Port() == "" && port != "" {
-		parsed.Host = fmt.Sprintf("%s:%s", parsed.Host, port)
-	}
-
 	var bucket, restoreDir, host string
 	if virtualHost {
 		if endpoint == "" {
@@ -173,19 +169,18 @@ func NewS3Exporter(ctx context.Context, opts *integration.Options, name string, 
 			return nil, err
 		}
 	} else {
-		if endpoint != "" {
-			if parsed.Host != endpoint {
-				parsed.Path = path.Join(parsed.Host, parsed.Path)
-				parsed.Host = endpoint
-			}
+		host, parsed.Path, err = common.PathStyleHost(parsed.Host, parsed.Path, endpoint)
+		if err != nil {
+			return nil, err
 		}
-		host = parsed.Host
 
 		bucket, restoreDir, err = common.SplitPathStyle(parsed.Path, root)
 		if err != nil {
 			return nil, err
 		}
 	}
+
+	host = common.WithPort(host, port)
 
 	if bucket == "" || host == "" {
 		return nil, errors.New("failed to parse the location: bucket name or host name are empty")

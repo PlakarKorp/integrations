@@ -3,12 +3,28 @@ package common
 import (
 	"errors"
 	"fmt"
+	"net"
+	"path"
 	"strings"
 )
 
-func SplitVirtualHost(hostname, endpoint string) (bucket, host string, err error) {
-	hostname = strings.TrimSuffix(hostname, ".") // foo.bar.com. -> foo.bar.com
+func splitHostPort(hostport string) (host, port string) {
+	if host, port, err := net.SplitHostPort(hostport); err == nil {
+		return host, port
+	}
+	return hostport, ""
+}
 
+// locationHostname returns the location host without its port
+func locationHostname(locationHost, endpoint string) (string, error) {
+	hostname, port := splitHostPort(locationHost)
+	if _, endpointPort := splitHostPort(endpoint); port == "" || port == endpointPort {
+		return hostname, nil
+	}
+	return "", fmt.Errorf("location port %s is not the endpoint's: set it in the endpoint or the port field", port)
+}
+
+func SplitVirtualHost(locationHost, endpoint string) (bucket, host string, err error) {
 	// sanitize the endpoint
 	// we want to be able to compare it with the end of the hostname,
 	// so we need to remove any protocol, trailing slash and leading dot.
@@ -22,9 +38,43 @@ func SplitVirtualHost(hostname, endpoint string) (bucket, host string, err error
 		return "", "", errors.New("empty endpoint")
 	}
 
-	bucket = strings.TrimSuffix(hostname, "."+endpoint) // foo.bar.com. -> foo.bar.com
+	hostname, err := locationHostname(locationHost, endpoint)
+	if err != nil {
+		return "", "", err
+	}
+	hostname = strings.TrimSuffix(hostname, ".") // foo.bar.com. -> foo.bar.com
+	endpointHostname, _ := splitHostPort(endpoint)
+	bucket = strings.TrimSuffix(hostname, "."+endpointHostname)
 
 	return bucket, endpoint, nil
+}
+
+func PathStyleHost(locationHost, locationPath, endpoint string) (string, string, error) {
+	if endpoint == "" {
+		return locationHost, locationPath, nil
+	}
+
+	hostname, err := locationHostname(locationHost, endpoint)
+	if err != nil {
+		return "", "", err
+	}
+	if endpointHostname, _ := splitHostPort(endpoint); hostname == endpointHostname {
+		return endpoint, locationPath, nil
+	}
+	return endpoint, path.Join(hostname, locationPath), nil
+}
+
+// WithPort returns host with port, unless port is empty or the host names its
+// own. The endpoint's port then wins over the port field to avoid breaking
+// existing configs, but that conflict should be an error.
+func WithPort(host, port string) string {
+	if port == "" {
+		return host
+	}
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	return host + ":" + port
 }
 
 // VirtualHostPrefix returns the prefix of a virtual-host location, where the
