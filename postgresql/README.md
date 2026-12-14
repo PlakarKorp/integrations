@@ -461,6 +461,7 @@ The PostgreSQL server must have:
 | `username` | — | PostgreSQL replication username. Overrides the URI user. |
 | `password` | — | PostgreSQL password. Overrides the URI password. |
 | `pg_bin_dir` | — | Directory containing the PostgreSQL client binaries (`pg_basebackup`, `psql`). When omitted, binaries are resolved via `$PATH`. Useful when multiple PostgreSQL versions are installed. |
+| `fast_checkpoint` | `false` | Request an immediate checkpoint (`pg_basebackup -c fast`). By default the checkpoint is spread, which can delay the start of the backup by up to `checkpoint_timeout * checkpoint_completion_target` but avoids an I/O spike on the server. |
 | `ssl_mode` | `prefer` | SSL mode: `disable`, `allow`, `prefer`, `require`, `verify-ca`, or `verify-full`. Passed via `PGSSLMODE`. |
 | `ssl_cert` | — | Path to the client SSL certificate file (PEM). Passed via `PGSSLCERT`. |
 | `ssl_cert_data` | — | Inline PEM content of the client SSL certificate. Alternative to `ssl_cert`. |

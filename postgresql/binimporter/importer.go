@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/PlakarKorp/integration-sdk"
@@ -26,6 +27,10 @@ func init() {
 type BinImporter struct {
 	conn     pgconn.ConnConfig
 	pgBinDir string // directory containing pg_basebackup, psql; empty means use $PATH
+
+	// fastCheckpoint trades an I/O spike on the server for not waiting up to
+	// checkpoint_timeout * checkpoint_completion_target before data flows.
+	fastCheckpoint bool
 }
 
 // bin returns the full path to a PostgreSQL binary.
@@ -57,6 +62,12 @@ func NewBinImporter(appCtx context.Context, opts *integration.Options, name stri
 	if v, ok := config["pg_bin_dir"]; ok && v != "" {
 		imp.pgBinDir = v
 	}
+	if v, ok := config["fast_checkpoint"]; ok && v != "" {
+		imp.fastCheckpoint, err = strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("fast_checkpoint: %w", err)
+		}
+	}
 
 	cleanup = false
 	return imp, nil
@@ -83,6 +94,9 @@ func (p *BinImporter) Import(ctx context.Context, records chan<- *integration.Re
 	<-results // wait for the manifest ack
 
 	args := append(p.conn.Args(), "-D", "-", "-F", "tar", "-X", "fetch")
+	if p.fastCheckpoint {
+		args = append(args, "-c", "fast")
+	}
 
 	cmd := exec.CommandContext(ctx, p.bin("pg_basebackup"), args...)
 	cmd.Stdin = nil
