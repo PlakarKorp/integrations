@@ -18,7 +18,9 @@ package sftp
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -58,16 +60,89 @@ func controlDir() (string, error) {
 	return dir, nil
 }
 
+// processNonce salts the control socket name of a connection that
+// presents no credential of its own.  Such a connection authenticates
+// with whatever the environment provides (an inherited agent, keys in
+// ~/.ssh), so nothing in its parameters tells it apart from any other
+// connection to the same host: a master it opens is reused within this
+// process only.
+var processNonce = func() []byte {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("cannot generate control socket nonce: %v", err))
+	}
+	return b
+}()
+
+// controlKey hashes everything that decides which server a connection
+// talks to and who it is to that server.  Two connections share a
+// master only if they share a key, so the credential material itself is
+// part of it, not only the parameters that name it: a connection
+// without a key must not ride the master of one that had one.
+func controlKey(endpoint *url.URL, params map[string]string) []byte {
+	h := sha256.New()
+	field := func(name, value string) {
+		// hash.Hash never returns an error from Write.
+		_, _ = fmt.Fprintf(h, "%s=%d:%s;", name, len(value), value)
+	}
+
+	field("endpoint", endpoint.String())
+	field("username", params["username"])
+	field("host_key", params["host_key"])
+	field("insecure_ignore_host_key", params["insecure_ignore_host_key"])
+
+	credentialed := false
+
+	if key := params["ssh_private_key"]; key != "" {
+		field("ssh_private_key", key)
+		credentialed = true
+	}
+
+	if id := params["identity"]; id != "" {
+		field("identity", id)
+		if content, err := readIdentity(id); err == nil {
+			field("identity_content", string(content))
+			credentialed = true
+		}
+	}
+
+	if sock := params["ssh_auth_sock"]; sock != "" {
+		field("ssh_auth_sock", sock)
+		credentialed = true
+	}
+
+	if !credentialed {
+		field("nonce", string(processNonce))
+	}
+
+	return h.Sum(nil)
+}
+
+// readIdentity reads an identity file the way ssh would find it,
+// expanding a leading ~ to the home directory.
+func readIdentity(path string) ([]byte, error) {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		path = filepath.Join(home, path[1:])
+	}
+	return os.ReadFile(path)
+}
+
 func controlSock(endpoint *url.URL, params map[string]string) (string, error) {
 	dir, err := controlDir()
 	if err != nil {
 		return "", err
 	}
 
-	key := fmt.Sprintf("%s|%s|%s", endpoint.String(), params["username"],
-		params["identity"])
-	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(dir, fmt.Sprintf("%x.sock", sum[:8])), nil
+	// ssh binds the socket under a temporary name 17 bytes longer than
+	// this one, within the ~104 byte limit on a socket path, so keep the
+	// name short: 96 bits of the key in 16 characters.
+	sum := controlKey(endpoint, params)
+	name := base64.RawURLEncoding.EncodeToString(sum[:12])
+	return filepath.Join(dir, name+".sock"), nil
 }
 
 func setupPrivateKey(params map[string]string) error {
