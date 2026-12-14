@@ -31,6 +31,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/stretchr/testify/assert"
@@ -218,6 +219,84 @@ func TestStorageList_UnsupportedResource(t *testing.T) {
 			require.Error(t, err, "expected error when accessing s.List() for %s", tt.String())
 		})
 	}
+}
+
+func TestStorageList_FillsSizeAndMTime(t *testing.T) {
+	ts := newTestServer(t)
+	s := ts.newTestSftp(t, "/repo")
+	defer func() { _ = s.Close(context.Background()) }()
+
+	require.NoError(t, s.Create(context.Background(), []byte("test config")))
+	for _, tt := range []struct {
+		res  integration.StorageResource
+		path string
+	}{
+		{integration.StorageResourcePackfile, "/repo/packfiles/42/"},
+		{integration.StorageResourceState, "/repo/states/42/"},
+		{integration.StorageResourceLock, "/repo/locks/"},
+	} {
+		t.Run(tt.res.String(), func(t *testing.T) {
+			m := mac(0x42)
+			_, err := s.Put(context.Background(), tt.res, 0, m, bytes.NewReader([]byte("some data")))
+			require.NoError(t, err)
+
+			info, err := ts.realStat(fmt.Sprintf("%s%064x", tt.path, m))
+			require.NoError(t, err)
+
+			var got []integration.StorageResourceEntry
+			for entry, err := range s.List(context.Background(), tt.res, 0) {
+				require.NoError(t, err)
+				got = append(got, *entry)
+			}
+			require.Len(t, got, 1)
+			require.Equal(t, m, got[0].MAC)
+			require.Equal(t, int64(len("some data")), got[0].Size)
+			// SFTP carries mtimes in whole seconds.
+			require.True(t, info.ModTime().Truncate(time.Second).Equal(got[0].MTime),
+				"mtime %v, want %v", got[0].MTime, info.ModTime().Truncate(time.Second))
+		})
+	}
+}
+
+func TestStorageList_StopsEarly(t *testing.T) {
+	ts := newTestServer(t)
+	s := ts.newTestSftp(t, "/repo")
+	defer func() { _ = s.Close(context.Background()) }()
+
+	require.NoError(t, s.Create(context.Background(), []byte("test config")))
+	for _, res := range []integration.StorageResource{integration.StorageResourcePackfile, integration.StorageResourceState} {
+		for i := range 16 {
+			_, err := s.Put(context.Background(), res, 0, mac(byte(i)), bytes.NewReader([]byte("data")))
+			require.NoError(t, err)
+		}
+
+		n := 0
+		for _, err := range s.List(context.Background(), res, 0) {
+			require.NoError(t, err)
+			n++
+			break
+		}
+		require.Equal(t, 1, n)
+	}
+}
+
+func TestStorageList_CancelledContext(t *testing.T) {
+	ts := newTestServer(t)
+	s := ts.newTestSftp(t, "/repo")
+	defer func() { _ = s.Close(context.Background()) }()
+
+	require.NoError(t, s.Create(context.Background(), []byte("test config")))
+	_, err := s.Put(context.Background(), integration.StorageResourcePackfile, 0, mac(0x01), bytes.NewReader([]byte("data")))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var lastErr error
+	for _, err := range s.List(ctx, integration.StorageResourcePackfile, 0) {
+		lastErr = err
+	}
+	require.ErrorIs(t, lastErr, context.Canceled)
 }
 
 func TestStorageGetPut_Packfile(t *testing.T) {
@@ -433,7 +512,7 @@ func TestStorageGetLocks_IgnoresBadNames(t *testing.T) {
 
 // TestStorageConcurrentPacksAndStates exercises concurrent Put/List across
 // both packfiles and states buckets, run under -race to catch any data race
-// in buckets.List()'s mutex-guarded append and to confirm every concurrently
+// in buckets.List()'s fan-in and to confirm every concurrently
 // written entry is observed exactly once.
 func TestStorageConcurrentPacksAndStates(t *testing.T) {
 	ts := newTestServer(t)

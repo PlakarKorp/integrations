@@ -17,9 +17,11 @@
 package sftp
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"iter"
 	"path"
 	"sync"
 
@@ -60,45 +62,72 @@ func (buckets *buckets) Create() error {
 	return g.Wait()
 }
 
-func (buckets *buckets) List() ([]integration.MAC, error) {
-	ret := make([]integration.MAC, 0)
-	var mu sync.Mutex
+func (buckets *buckets) List(ctx context.Context) iter.Seq2[*integration.StorageResourceEntry, error] {
+	return func(yield func(*integration.StorageResourceEntry, error) bool) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 
-	wg := sync.WaitGroup{}
-	for i := range 256 {
-		path := path.Join(buckets.path, fmt.Sprintf("%02x", i))
-		wg.Add(1)
-		go func(path string) {
-			defer wg.Done()
-			entries, err := buckets.client.ReadDir(path)
-			if err != nil {
+		entries := make(chan integration.StorageResourceEntry)
+		var wg sync.WaitGroup
+		for i := range 256 {
+			path := path.Join(buckets.path, fmt.Sprintf("%02x", i))
+			wg.Add(1)
+			go func(path string) {
+				defer wg.Done()
+				for _, entry := range buckets.readBucket(path) {
+					select {
+					case entries <- entry:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}(path)
+		}
+		go func() {
+			wg.Wait()
+			close(entries)
+		}()
+
+		for entry := range entries {
+			if !yield(&entry, nil) {
 				return
 			}
-			for _, entry := range entries {
-				if entry.Name() == "." || entry.Name() == ".." {
-					continue
-				}
-				if entry.IsDir() {
-					continue
-				}
-				t, err := hex.DecodeString(entry.Name())
-				if err != nil {
-					continue
-				}
-				if len(t) != 32 {
-					continue
-				}
-				var t32 integration.MAC
-				copy(t32[:], t)
-
-				mu.Lock()
-				ret = append(ret, t32)
-				mu.Unlock()
-			}
-		}(path)
+		}
+		if err := ctx.Err(); err != nil {
+			yield(nil, err)
+		}
 	}
-	wg.Wait()
-	return ret, nil
+}
+
+// readBucket ReaDir, then map to entries so FileInfos can be freed ASAP.
+func (buckets *buckets) readBucket(path string) []integration.StorageResourceEntry {
+	entries, err := buckets.client.ReadDir(path)
+	if err != nil {
+		return nil
+	}
+
+	ret := make([]integration.StorageResourceEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name() == "." || entry.Name() == ".." {
+			continue
+		}
+		if entry.IsDir() {
+			continue
+		}
+		t, err := hex.DecodeString(entry.Name())
+		if err != nil {
+			continue
+		}
+		if len(t) != 32 {
+			continue
+		}
+		ret = append(ret, integration.StorageResourceEntry{
+			MAC:   integration.MAC(t),
+			Size:  entry.Size(),
+			MTime: entry.ModTime(),
+		})
+	}
+	return ret
 }
 
 func (buckets *buckets) Path(mac integration.MAC) string {
