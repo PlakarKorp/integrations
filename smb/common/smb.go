@@ -118,6 +118,9 @@ func ParseConfig(config map[string]string) (*Config, error) {
 	// segment; any URL subpath still narrows the walk.
 	if s := config["share"]; s != "" {
 		share = strings.Trim(s, "/")
+		if strings.ContainsAny(share, `/\`) {
+			return nil, fmt.Errorf("share %q must be a bare share name; put the subdirectory in the location or the root parameter", s)
+		}
 	}
 	if share == "" {
 		return nil, errors.New("missing share: set it in the location (smb://host/share) or the share parameter")

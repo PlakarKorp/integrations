@@ -87,6 +87,7 @@ func TestParseConfig(t *testing.T) {
 		{name: "wrong scheme", config: map[string]string{"location": "nfs://host/share"}, wantErr: true},
 		{name: "missing share", config: map[string]string{"location": "smb://host"}, wantErr: true},
 		{name: "missing share trailing slash", config: map[string]string{"location": "smb://host/"}, wantErr: true},
+		{name: "share param with subdirectory", config: map[string]string{"location": "smb://host", "share": "data/sub"}, wantErr: true},
 		{
 			name:    "user in url and option conflict",
 			config:  map[string]string{"location": "smb://alice@host/share", "username": "bob"},
