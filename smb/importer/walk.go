@@ -28,13 +28,13 @@ import (
 // entry. Directory listings use Lstat semantics (symlinks are not followed), so
 // reparse-point symlinks are captured as links rather than traversed.
 func (imp *Importer) walk(ctx context.Context, records chan<- *integration.Record) error {
-	info, err := imp.conn.Lstat(imp.rootDir)
+	info, err := imp.conn.Lstat(ctx, imp.rootDir)
 	if err != nil {
 		records <- integration.NewError(imp.rootDir, err)
 		return nil
 	}
 
-	imp.emit(records, imp.rootDir, info)
+	imp.emit(ctx, records, imp.rootDir, info)
 	if info.IsDir() {
 		imp.walkDir(ctx, records, imp.rootDir)
 	}
@@ -46,7 +46,7 @@ func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Re
 		return
 	}
 
-	entries, err := imp.conn.ReadDir(dir)
+	entries, err := imp.conn.ReadDir(ctx, dir)
 	if err != nil {
 		records <- integration.NewError(dir, err)
 		return
@@ -67,7 +67,7 @@ func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Re
 			continue
 		}
 
-		imp.emit(records, full, info)
+		imp.emit(ctx, records, full, info)
 
 		if info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			imp.walkDir(ctx, records, full)
@@ -77,12 +77,12 @@ func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Re
 
 // emit converts an os.FileInfo into a integration.Record and pushes it onto the
 // channel, resolving symlink targets as needed.
-func (imp *Importer) emit(records chan<- *integration.Record, full string, info os.FileInfo) {
+func (imp *Importer) emit(ctx context.Context, records chan<- *integration.Record, full string, info os.FileInfo) {
 	fileinfo := integration.FileInfoFromStat(info)
 
 	var target string
 	if info.Mode()&os.ModeSymlink != 0 {
-		if t, err := imp.conn.Readlink(full); err != nil {
+		if t, err := imp.conn.Readlink(ctx, full); err != nil {
 			records <- integration.NewError(full, err)
 			return
 		} else {
@@ -90,5 +90,5 @@ func (imp *Importer) emit(records chan<- *integration.Record, full string, info 
 		}
 	}
 
-	records <- integration.NewRecord(full, target, fileinfo, []string{}, imp.open(full))
+	records <- integration.NewRecord(full, target, fileinfo, []string{}, imp.open(ctx, full))
 }
