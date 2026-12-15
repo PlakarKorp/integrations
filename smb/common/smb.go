@@ -18,7 +18,7 @@
 // exporter: parsing the smb:// location, dialing the server, authenticating
 // with NTLMv2 and mounting a share.
 //
-// It speaks SMB2/3 directly over TCP using github.com/cloudsoda/go-smb2;
+// It speaks SMB2/3 directly over TCP using github.com/PlakarKorp/go-smb;
 // there is no kernel mount and no dependency on a system smbclient.
 package common
 
@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -34,14 +35,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudsoda/go-smb2"
+	"github.com/PlakarKorp/go-smb/client"
+	"github.com/PlakarKorp/go-smb/smb2"
 )
 
 const defaultPort = "445"
-
-// fileInfo is the os.FileInfo go-smb2 returns; its concrete type is
-// *smb2.FileStat, whose Mode() correctly carries Go's ModeDir/ModeSymlink bits.
-type fileInfo = os.FileInfo
 
 // File is a file open for writing on the share. Sync flushes it on the
 // server, which a rename does not do.
@@ -50,13 +48,12 @@ type File interface {
 	Sync() error
 }
 
-// Conn bundles a dialed SMB session and a mounted share. Share exposes an
-// os-like VFS rooted at the share; the TCP connection and session are kept so
-// they can be torn down on Close.
+// Conn bundles an SMB session and a mounted share. Share exposes an os-like
+// view of the share; the session is kept so Close can log it off, which also
+// closes the TCP connection it owns.
 type Conn struct {
-	conn    net.Conn
-	session *smb2.Session
-	Share   *smb2.Share
+	session *client.Session
+	Share   *client.Share
 }
 
 // Config is the parsed, normalized form of a connector configuration map.
@@ -187,121 +184,156 @@ func Connect(ctx context.Context, cfg *Config) (*Conn, error) {
 		return nil, fmt.Errorf("dial %s: %w", addr, err)
 	}
 
-	dialer := &smb2.Dialer{
-		Negotiator: smb2.Negotiator{RequireMessageSigning: true},
-		Initiator: &smb2.NTLMInitiator{
+	dialer := &client.Dialer{
+		Auth: &client.NTLM{
 			User:     cfg.User,
 			Password: cfg.Password,
 			Domain:   cfg.Domain,
 		},
+		RequireSigning: true,
 	}
 
-	session, err := dialer.DialConn(ctx, tcpConn, addr)
+	setupCtx, cancel := context.WithTimeout(ctx, cfg.mountTimeout)
+	defer cancel()
+
+	// The session owns tcpConn from here on, even when the setup fails.
+	session, err := dialer.DialConn(setupCtx, tcpConn, cfg.Host)
 	if err != nil {
-		_ = tcpConn.Close()
 		return nil, fmt.Errorf("smb session setup on %s: %w", addr, err)
 	}
 
-	share, err := session.Mount(cfg.Share)
+	share, err := session.Mount(setupCtx, cfg.Share)
 	if err != nil {
-		_ = session.Logoff()
-		_ = tcpConn.Close()
+		_ = session.Logoff(setupCtx)
 		return nil, fmt.Errorf("mount share %q on %s: %w", cfg.Share, addr, err)
 	}
 
-	return &Conn{
-		conn:    tcpConn,
-		session: session,
-		Share:   share,
-	}, nil
+	return &Conn{session: session, Share: share}, nil
 }
 
 // Lstat returns the attributes of p (a canonical "/abs" share path) without
 // following a final symlink.
-func (c *Conn) Lstat(p string) (fileInfo, error) {
-	return c.Share.Lstat(SharePath(p))
+func (c *Conn) Lstat(ctx context.Context, p string) (fs.FileInfo, error) {
+	return c.Share.Lstat(ctx, SharePath(p))
 }
 
-// ReadDir lists the directory at p.
-func (c *Conn) ReadDir(p string) ([]fileInfo, error) {
-	return c.Share.ReadDir(SharePath(p))
-}
-
-// Readlink returns the target of the symlink at p. SMB stores symlink targets
-// with '\' separators (go-smb2 normalizes them on write); we translate back to
-// '/' so the target Plakar records is portable to other backends.
-func (c *Conn) Readlink(p string) (string, error) {
-	target, err := c.Share.Readlink(SharePath(p))
+// ReadDir lists the directory at p. The listing carries each entry's file
+// info, so no further round trip is made per entry.
+func (c *Conn) ReadDir(ctx context.Context, p string) ([]fs.FileInfo, error) {
+	entries, err := c.Share.ReadDir(ctx, SharePath(p))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return strings.ReplaceAll(target, `\`, "/"), nil
+	infos := make([]fs.FileInfo, 0, len(entries))
+	for _, e := range entries {
+		fi, err := e.Info()
+		if err != nil {
+			return nil, err
+		}
+		infos = append(infos, fi)
+	}
+	return infos, nil
+}
+
+// Readlink returns the target of the symlink at p, with '/' separators
+// whatever the server stored, so the target Plakar records is portable to
+// other backends.
+func (c *Conn) Readlink(ctx context.Context, p string) (string, error) {
+	return c.Share.Readlink(ctx, SharePath(p))
 }
 
 // Open opens the file at p for reading. The returned handle is safe to read
 // concurrently with other operations on the share.
-func (c *Conn) Open(p string) (*smb2.File, error) {
-	return c.Share.Open(SharePath(p))
+func (c *Conn) Open(ctx context.Context, p string) (*client.File, error) {
+	return c.Share.Open(ctx, SharePath(p))
 }
 
 // MkdirAll creates the directory at p and any missing parents.
-func (c *Conn) MkdirAll(p string, perm os.FileMode) error {
-	return c.Share.MkdirAll(SharePath(p), perm)
+func (c *Conn) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error {
+	return c.Share.MkdirAll(ctx, SharePath(p), perm)
 }
 
 // Mkdir creates the directory at p. It fails if p already exists, whatever
 // it is: the create is exclusive on the server.
-func (c *Conn) Mkdir(p string, perm os.FileMode) error {
-	return c.Share.Mkdir(SharePath(p), perm)
+func (c *Conn) Mkdir(ctx context.Context, p string, perm fs.FileMode) error {
+	return c.Share.Mkdir(ctx, SharePath(p), perm)
 }
 
 // Create creates the file at p for writing. It fails if p already exists,
 // whatever it is: the create is exclusive on the server, so an existing file
 // is never truncated.
-func (c *Conn) Create(p string) (File, error) {
-	return c.Share.OpenFile(SharePath(p), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+func (c *Conn) Create(ctx context.Context, p string) (File, error) {
+	return c.Share.OpenFile(ctx, SharePath(p), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 }
 
 // Remove deletes the file or empty directory at p.
-func (c *Conn) Remove(p string) error {
-	return c.Share.Remove(SharePath(p))
+func (c *Conn) Remove(ctx context.Context, p string) error {
+	return c.Share.Remove(ctx, SharePath(p))
 }
 
-// Rename renames oldpath to newpath. Unlike POSIX rename, it fails if newpath
-// already exists.
-func (c *Conn) Rename(oldpath, newpath string) error {
-	return c.Share.Rename(SharePath(oldpath), SharePath(newpath))
+// Rename renames oldpath to newpath. Unlike os.Rename it fails with
+// fs.ErrExist when newpath already exists: the request goes out without
+// ReplaceIfExists, which Share.Rename sets.
+func (c *Conn) Rename(ctx context.Context, oldpath, newpath string) error {
+	o := &client.OpenOptions{
+		DesiredAccess:     smb2.Delete | smb2.FileReadAttributes | smb2.Synchronize,
+		CreateDisposition: smb2.FileOpen,
+		ShareAccess:       smb2.FileShareRead | smb2.FileShareWrite | smb2.FileShareDelete,
+		CreateOptions:     smb2.FileOpenReparsePoint,
+	}
+	f, err := c.Share.Create(ctx, SharePath(oldpath), o)
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: linkErr(err)}
+	}
+	info := (&smb2.FileRenameInfo{FileName: winPath(newpath)}).Encode()
+	err = f.SetInfo(ctx, smb2.InfoFile, smb2.FileRenameInformation, 0, info)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: linkErr(err)}
+	}
+	return nil
+}
+
+// Replace renames oldpath to newpath, replacing newpath if it exists.
+func (c *Conn) Replace(ctx context.Context, oldpath, newpath string) error {
+	return c.Share.Rename(ctx, SharePath(oldpath), SharePath(newpath))
+}
+
+// linkErr maps the statuses a rename fails with onto the fs errors callers
+// test for, as the Share methods do for their own requests.
+func linkErr(err error) error {
+	switch {
+	case errors.Is(err, smb2.StatusObjectNameCollision):
+		return fmt.Errorf("%w: %w", fs.ErrExist, err)
+	case errors.Is(err, smb2.StatusObjectNameNotFound), errors.Is(err, smb2.StatusObjectPathNotFound):
+		return fmt.Errorf("%w: %w", fs.ErrNotExist, err)
+	}
+	return err
 }
 
 // Symlink creates a symlink at linkpath pointing at target.
-func (c *Conn) Symlink(target, linkpath string) error {
-	return c.Share.Symlink(target, SharePath(linkpath))
+func (c *Conn) Symlink(ctx context.Context, target, linkpath string) error {
+	return c.Share.Symlink(ctx, target, SharePath(linkpath))
 }
 
 // Chtimes sets the modification time of p.
-func (c *Conn) Chtimes(p string, mtime time.Time) error {
-	return c.Share.Chtimes(SharePath(p), mtime, mtime)
+func (c *Conn) Chtimes(ctx context.Context, p string, mtime time.Time) error {
+	return c.Share.Chtimes(ctx, SharePath(p), mtime, mtime)
 }
 
-// Close unmounts the share and tears down the session. Logoff closes the
-// underlying TCP transport itself, so we only close the raw connection as a
-// fallback when there is no session to log off (and ignore the resulting
-// "already closed" error in the normal path).
-func (c *Conn) Close() error {
+// Close unmounts the share and logs off the session, which closes the TCP
+// connection it owns.
+func (c *Conn) Close(ctx context.Context) error {
 	var first error
 	if c.Share != nil {
-		if err := c.Share.Umount(); err != nil {
+		if err := c.Share.Umount(ctx); err != nil {
 			first = err
 		}
 	}
 	if c.session != nil {
-		if err := c.session.Logoff(); err != nil && first == nil {
-			first = err
-		}
-		return first // Logoff already closed the transport
-	}
-	if c.conn != nil {
-		if err := c.conn.Close(); err != nil && first == nil {
+		if err := c.session.Logoff(ctx); err != nil && first == nil {
 			first = err
 		}
 	}

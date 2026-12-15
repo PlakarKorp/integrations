@@ -78,42 +78,42 @@ func (s *Store) Path(args ...string) string {
 }
 
 func (s *Store) Create(ctx context.Context, config []byte) error {
-	if err := s.ensureEmptyDir(s.Path()); err != nil {
+	if err := s.ensureEmptyDir(ctx, s.Path()); err != nil {
 		return err
 	}
 
 	s.packfiles = NewBuckets(s.conn, s.Path("packfiles"))
-	if err := s.packfiles.Create(); err != nil {
+	if err := s.packfiles.Create(ctx); err != nil {
 		return err
 	}
 
 	s.states = NewBuckets(s.conn, s.Path("states"))
-	if err := s.states.Create(); err != nil {
+	if err := s.states.Create(ctx); err != nil {
 		return err
 	}
 
-	if err := s.conn.MkdirAll(s.Path("locks"), 0o700); err != nil {
+	if err := s.conn.MkdirAll(ctx, s.Path("locks"), 0o700); err != nil {
 		return err
 	}
 
-	_, err := writeFileAtomic(s.conn, s.Path("CONFIG"), bytes.NewReader(config), failIfExists)
+	_, err := writeFileAtomic(ctx, s.conn, s.Path("CONFIG"), bytes.NewReader(config), failIfExists)
 	return err
 }
 
 // ensureEmptyDir creates p if missing, or confirms it is an empty directory.
-func (s *Store) ensureEmptyDir(p string) error {
-	fi, err := s.conn.Lstat(p)
+func (s *Store) ensureEmptyDir(ctx context.Context, p string) error {
+	fi, err := s.conn.Lstat(ctx, p)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		return s.conn.MkdirAll(p, 0o700)
+		return s.conn.MkdirAll(ctx, p, 0o700)
 	}
 	if !fi.IsDir() {
 		return errors.New("storage root is not a directory")
 	}
 
-	entries, err := s.conn.ReadDir(p)
+	entries, err := s.conn.ReadDir(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -127,7 +127,7 @@ func (s *Store) Open(ctx context.Context) ([]byte, error) {
 	s.packfiles = NewBuckets(s.conn, s.Path("packfiles"))
 	s.states = NewBuckets(s.conn, s.Path("states"))
 
-	rd, err := s.conn.Open(s.Path("CONFIG"))
+	rd, err := s.conn.Open(ctx, s.Path("CONFIG"))
 	if err != nil {
 		return nil, err
 	}
@@ -137,22 +137,22 @@ func (s *Store) Open(ctx context.Context) ([]byte, error) {
 }
 
 func (s *Store) Ping(ctx context.Context) error {
-	_, err := s.conn.Lstat(s.Path())
+	_, err := s.conn.Lstat(ctx, s.Path())
 	return err
 }
 
 func (s *Store) Close(ctx context.Context) error {
-	return s.conn.Close()
+	return s.conn.Close(ctx)
 }
 
 func (s *Store) List(ctx context.Context, res storage.StorageResource) ([]objects.MAC, error) {
 	switch res {
 	case storage.StorageResourcePackfile:
-		return s.packfiles.List()
+		return s.packfiles.List(ctx)
 	case storage.StorageResourceState:
-		return s.states.List()
+		return s.states.List(ctx)
 	case storage.StorageResourceLock:
-		return s.getLocks()
+		return s.getLocks(ctx)
 	default:
 		return nil, errors.ErrUnsupported
 	}
@@ -161,11 +161,11 @@ func (s *Store) List(ctx context.Context, res storage.StorageResource) ([]object
 func (s *Store) Put(ctx context.Context, res storage.StorageResource, mac objects.MAC, rd io.Reader) (int64, error) {
 	switch res {
 	case storage.StorageResourcePackfile:
-		return s.packfiles.Put(mac, rd)
+		return s.packfiles.Put(ctx, mac, rd)
 	case storage.StorageResourceState:
-		return s.states.Put(mac, rd)
+		return s.states.Put(ctx, mac, rd)
 	case storage.StorageResourceLock:
-		return writeFileAtomic(s.conn, s.lockPath(mac), rd, replaceExisting)
+		return writeFileAtomic(ctx, s.conn, s.lockPath(mac), rd, replaceExisting)
 	default:
 		return -1, errors.ErrUnsupported
 	}
@@ -175,19 +175,19 @@ func (s *Store) Get(ctx context.Context, res storage.StorageResource, mac object
 	switch res {
 	case storage.StorageResourcePackfile:
 		if rg == nil {
-			return s.packfiles.Get(mac)
+			return s.packfiles.Get(ctx, mac)
 		}
-		return s.packfiles.GetRange(mac, rg)
+		return s.packfiles.GetRange(ctx, mac, rg)
 	case storage.StorageResourceState:
 		if rg != nil {
 			return nil, errors.ErrUnsupported
 		}
-		return s.states.Get(mac)
+		return s.states.Get(ctx, mac)
 	case storage.StorageResourceLock:
 		if rg != nil {
 			return nil, errors.ErrUnsupported
 		}
-		return s.conn.Open(s.lockPath(mac))
+		return s.conn.Open(ctx, s.lockPath(mac))
 	default:
 		return nil, errors.ErrUnsupported
 	}
@@ -196,11 +196,11 @@ func (s *Store) Get(ctx context.Context, res storage.StorageResource, mac object
 func (s *Store) Delete(ctx context.Context, res storage.StorageResource, mac objects.MAC) error {
 	switch res {
 	case storage.StorageResourcePackfile:
-		return s.packfiles.Remove(mac)
+		return s.packfiles.Remove(ctx, mac)
 	case storage.StorageResourceState:
-		return s.states.Remove(mac)
+		return s.states.Remove(ctx, mac)
 	case storage.StorageResourceLock:
-		return s.conn.Remove(s.lockPath(mac))
+		return s.conn.Remove(ctx, s.lockPath(mac))
 	default:
 		return errors.ErrUnsupported
 	}
@@ -210,8 +210,8 @@ func (s *Store) lockPath(mac objects.MAC) string {
 	return path.Join(s.Path("locks"), hex.EncodeToString(mac[:]))
 }
 
-func (s *Store) getLocks() ([]objects.MAC, error) {
-	entries, err := s.conn.ReadDir(s.Path("locks"))
+func (s *Store) getLocks(ctx context.Context) ([]objects.MAC, error) {
+	entries, err := s.conn.ReadDir(ctx, s.Path("locks"))
 	if err != nil {
 		return nil, err
 	}

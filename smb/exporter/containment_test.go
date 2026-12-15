@@ -18,6 +18,7 @@ package exporter
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -122,7 +123,7 @@ func (i fakeInfo) ModTime() time.Time { return time.Time{} }
 func (i fakeInfo) IsDir() bool        { return i.mode.IsDir() }
 func (i fakeInfo) Sys() any           { return nil }
 
-func (f *fakeShare) Lstat(p string) (os.FileInfo, error) {
+func (f *fakeShare) Lstat(_ context.Context, p string) (os.FileInfo, error) {
 	r, err := f.resolve(p, !f.reparse)
 	if err != nil {
 		return nil, err
@@ -149,12 +150,12 @@ func (f *fakeShare) create(p string, e *fakeEntry) (string, error) {
 	return r, nil
 }
 
-func (f *fakeShare) Mkdir(p string, perm os.FileMode) error {
+func (f *fakeShare) Mkdir(_ context.Context, p string, perm os.FileMode) error {
 	_, err := f.create(p, &fakeEntry{mode: os.ModeDir | perm})
 	return err
 }
 
-func (f *fakeShare) MkdirAll(p string, perm os.FileMode) error {
+func (f *fakeShare) MkdirAll(_ context.Context, p string, perm os.FileMode) error {
 	r, err := f.resolve(p, true)
 	if err != nil {
 		return err
@@ -171,7 +172,7 @@ func (w fakeWriter) Write(b []byte) (int, error) { return w.e.content.Write(b) }
 func (w fakeWriter) Close() error                { return nil }
 func (w fakeWriter) Sync() error                 { return nil }
 
-func (f *fakeShare) Create(p string) (plakarsmb.File, error) {
+func (f *fakeShare) Create(_ context.Context, p string) (plakarsmb.File, error) {
 	e := &fakeEntry{mode: 0o644}
 	if _, err := f.create(p, e); err != nil {
 		return nil, err
@@ -179,7 +180,7 @@ func (f *fakeShare) Create(p string) (plakarsmb.File, error) {
 	return fakeWriter{e}, nil
 }
 
-func (f *fakeShare) Symlink(target, linkpath string) error {
+func (f *fakeShare) Symlink(_ context.Context, target, linkpath string) error {
 	r, err := f.resolve(linkpath, false)
 	if err != nil {
 		return err
@@ -191,8 +192,8 @@ func (f *fakeShare) Symlink(target, linkpath string) error {
 	return nil
 }
 
-func (f *fakeShare) Chtimes(p string, mtime time.Time) error { return nil }
-func (f *fakeShare) Close() error                            { return nil }
+func (f *fakeShare) Chtimes(context.Context, string, time.Time) error { return nil }
+func (f *fakeShare) Close(context.Context) error                      { return nil }
 
 func dirRecord(pathname string) *connectors.Record {
 	return connectors.NewRecord(pathname, "", objects.FileInfo{Lmode: os.ModeDir | 0o755}, nil, nil)

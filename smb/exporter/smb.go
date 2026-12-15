@@ -40,13 +40,13 @@ func init() {
 // share is the part of *plakarsmb.Conn the exporter uses; tests stand in an
 // in-memory server for it.
 type share interface {
-	Lstat(p string) (os.FileInfo, error)
-	Mkdir(p string, perm os.FileMode) error
-	MkdirAll(p string, perm os.FileMode) error
-	Create(p string) (plakarsmb.File, error)
-	Symlink(target, linkpath string) error
-	Chtimes(p string, mtime time.Time) error
-	Close() error
+	Lstat(ctx context.Context, p string) (os.FileInfo, error)
+	Mkdir(ctx context.Context, p string, perm os.FileMode) error
+	MkdirAll(ctx context.Context, p string, perm os.FileMode) error
+	Create(ctx context.Context, p string) (plakarsmb.File, error)
+	Symlink(ctx context.Context, target, linkpath string) error
+	Chtimes(ctx context.Context, p string, mtime time.Time) error
+	Close(ctx context.Context) error
 }
 
 // autoDirPerm is the mode of directories created on the way to a restored
@@ -87,12 +87,12 @@ func (p *Exporter) Type() string          { return "smb" }
 func (p *Exporter) Flags() location.Flags { return 0 }
 
 func (p *Exporter) Ping(ctx context.Context) error {
-	_, err := p.conn.Lstat(p.rootDir)
+	_, err := p.conn.Lstat(ctx, p.rootDir)
 	return err
 }
 
 func (p *Exporter) Close(ctx context.Context) error {
-	return p.conn.Close()
+	return p.conn.Close(ctx)
 }
 
 func (p *Exporter) Export(ctx context.Context, records <-chan *connectors.Record, results chan<- *connectors.Result) (ret error) {
@@ -120,7 +120,7 @@ func (p *Exporter) Export(ctx context.Context, records <-chan *connectors.Record
 				continue
 			}
 
-			if err := p.exportOne(record, created); err != nil {
+			if err := p.exportOne(ctx, record, created); err != nil {
 				results <- record.Error(err)
 			} else {
 				results <- record.Ok()
@@ -129,7 +129,7 @@ func (p *Exporter) Export(ctx context.Context, records <-chan *connectors.Record
 	}
 }
 
-func (p *Exporter) exportOne(record *connectors.Record, created map[string]struct{}) error {
+func (p *Exporter) exportOne(ctx context.Context, record *connectors.Record, created map[string]struct{}) error {
 	// '\' is a path separator on the SMB server but an ordinary character to
 	// path.Clean, so it would slip ".." past safe(). SMB can't represent such
 	// names faithfully anyway.
@@ -152,7 +152,7 @@ func (p *Exporter) exportOne(record *connectors.Record, created map[string]struc
 		}
 	}
 
-	if err := p.parents(pathname, created); err != nil {
+	if err := p.parents(ctx, pathname, created); err != nil {
 		return err
 	}
 
@@ -161,13 +161,13 @@ func (p *Exporter) exportOne(record *connectors.Record, created map[string]struc
 		if pathname == root {
 			// The root is the user's target: create it if it is missing,
 			// take it as it is otherwise.
-			return p.conn.MkdirAll(pathname, mode.Perm())
+			return p.conn.MkdirAll(ctx, pathname, mode.Perm())
 		}
-		return p.mkdir(pathname, mode.Perm(), created)
+		return p.mkdir(ctx, pathname, mode.Perm(), created)
 	case mode&os.ModeSymlink != 0:
-		return p.symlink(record, pathname)
+		return p.symlink(ctx, record, pathname)
 	case mode.IsRegular():
-		return p.writeFile(record, pathname)
+		return p.writeFile(ctx, record, pathname)
 	default:
 		// devices, sockets, fifos have no SMB representation.
 		return fmt.Errorf("smb: unsupported file type %q for %s", mode.String(), pathname)
@@ -177,7 +177,7 @@ func (p *Exporter) exportOne(record *connectors.Record, created map[string]struc
 // parents makes sure every directory between the restore root and pathname
 // was created by this restore, creating the missing ones. The root itself is
 // trusted as given.
-func (p *Exporter) parents(pathname string, created map[string]struct{}) error {
+func (p *Exporter) parents(ctx context.Context, pathname string, created map[string]struct{}) error {
 	root := path.Clean(p.rootDir)
 	if pathname == root {
 		return nil
@@ -191,7 +191,7 @@ func (p *Exporter) parents(pathname string, created map[string]struct{}) error {
 		missing = append(missing, dir)
 	}
 	for _, m := range slices.Backward(missing) {
-		if err := p.mkdir(m, autoDirPerm, created); err != nil {
+		if err := p.mkdir(ctx, m, autoDirPerm, created); err != nil {
 			return err
 		}
 	}
@@ -201,14 +201,14 @@ func (p *Exporter) parents(pathname string, created map[string]struct{}) error {
 // mkdir creates the directory at pathname and records it as ours. Anything
 // already there is refused unless this restore created it: it may be a
 // symlink the server would resolve outside the root.
-func (p *Exporter) mkdir(pathname string, perm os.FileMode, created map[string]struct{}) error {
+func (p *Exporter) mkdir(ctx context.Context, pathname string, perm os.FileMode, created map[string]struct{}) error {
 	if _, ok := created[pathname]; ok {
 		return nil
 	}
-	if err := p.fresh(pathname); err != nil {
+	if err := p.fresh(ctx, pathname); err != nil {
 		return err
 	}
-	if err := p.conn.Mkdir(pathname, perm); err != nil {
+	if err := p.conn.Mkdir(ctx, pathname, perm); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return existsErr(pathname)
 		}
@@ -218,8 +218,8 @@ func (p *Exporter) mkdir(pathname string, perm os.FileMode, created map[string]s
 	return nil
 }
 
-func (p *Exporter) symlink(record *connectors.Record, pathname string) error {
-	if err := p.conn.Symlink(record.Target, pathname); err != nil {
+func (p *Exporter) symlink(ctx context.Context, record *connectors.Record, pathname string) error {
+	if err := p.conn.Symlink(ctx, record.Target, pathname); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return existsErr(pathname)
 		}
@@ -228,12 +228,12 @@ func (p *Exporter) symlink(record *connectors.Record, pathname string) error {
 	return nil
 }
 
-func (p *Exporter) writeFile(record *connectors.Record, pathname string) error {
-	if err := p.fresh(pathname); err != nil {
+func (p *Exporter) writeFile(ctx context.Context, record *connectors.Record, pathname string) error {
+	if err := p.fresh(ctx, pathname); err != nil {
 		return err
 	}
 
-	f, err := p.conn.Create(pathname)
+	f, err := p.conn.Create(ctx, pathname)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return existsErr(pathname)
@@ -252,7 +252,7 @@ func (p *Exporter) writeFile(record *connectors.Record, pathname string) error {
 
 	// Best-effort: preserve modification time. SMB has no Unix mode/ownership,
 	// so permission bits are not restored.
-	_ = p.conn.Chtimes(pathname, record.FileInfo.ModTime())
+	_ = p.conn.Chtimes(ctx, pathname, record.FileInfo.ModTime())
 	return nil
 }
 
@@ -263,11 +263,11 @@ func (p *Exporter) writeFile(record *connectors.Record, pathname string) error {
 // first create the target of a dangling one; Lstat sees the link where the
 // server reports reparse points, and the exclusive create catches it where
 // it does not.
-func (p *Exporter) fresh(pathname string) error {
+func (p *Exporter) fresh(ctx context.Context, pathname string) error {
 	if path.Dir(pathname) != path.Clean(p.rootDir) {
 		return nil
 	}
-	_, err := p.conn.Lstat(pathname)
+	_, err := p.conn.Lstat(ctx, pathname)
 	switch {
 	case err == nil:
 		return existsErr(pathname)
@@ -286,7 +286,7 @@ func existsErr(pathname string) error {
 // restore root. The check does not follow other symlinks along the target, so
 // a chain of links within the root can still end up outside it; the restore
 // never writes through such a link, it only leaves it behind. An absolute
-// target is refused outright: go-smb2 hands it to the server as a
+// target is refused outright: go-smb hands it to the server as a
 // volume-absolute NT path, which is not the Unix path the snapshot recorded.
 func (p *Exporter) safeTarget(target, linkpath string) error {
 	if path.IsAbs(target) || (len(target) >= 2 && target[1] == ':') {

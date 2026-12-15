@@ -17,6 +17,7 @@
 package storage
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -29,8 +30,7 @@ import (
 	"github.com/PlakarKorp/kloset/objects"
 )
 
-// onExists tells writeFileAtomic what to do when finalPath already exists,
-// since SMB2 rename fails on an existing target.
+// onExists tells writeFileAtomic what to do when finalPath already exists.
 type onExists int
 
 const (
@@ -42,13 +42,13 @@ const (
 // writeFileAtomic writes r to a temporary file next to finalPath, flushes it,
 // then renames it into place, so a reader never observes a partially written
 // file.
-func writeFileAtomic(conn *plakarsmb.Conn, finalPath string, r io.Reader, exists onExists) (int64, error) {
+func writeFileAtomic(ctx context.Context, conn *plakarsmb.Conn, finalPath string, r io.Reader, exists onExists) (int64, error) {
 	tmp, err := tempName(path.Dir(finalPath))
 	if err != nil {
 		return 0, err
 	}
 
-	fp, err := conn.Create(tmp)
+	fp, err := conn.Create(ctx, tmp)
 	if err != nil {
 		return 0, err
 	}
@@ -59,33 +59,25 @@ func writeFileAtomic(conn *plakarsmb.Conn, finalPath string, r io.Reader, exists
 	}
 	if err != nil {
 		_ = fp.Close()
-		_ = conn.Remove(tmp)
+		_ = conn.Remove(ctx, tmp)
 		return 0, err
 	}
 	if err := fp.Close(); err != nil {
-		_ = conn.Remove(tmp)
+		_ = conn.Remove(ctx, tmp)
 		return 0, err
 	}
 
-	err = conn.Rename(tmp, finalPath)
-	if errors.Is(err, fs.ErrExist) {
-		switch exists {
-		case keepExisting:
-			_ = conn.Remove(tmp)
+	if exists == replaceExisting {
+		err = conn.Replace(ctx, tmp, finalPath)
+	} else {
+		err = conn.Rename(ctx, tmp, finalPath)
+		if exists == keepExisting && errors.Is(err, fs.ErrExist) {
+			_ = conn.Remove(ctx, tmp)
 			return n, nil
-		case replaceExisting:
-			// The lock is absent between the remove and the rename.
-			// Readers that miss it relist and carry on, whereas a
-			// partially written lock would make them abort, so this
-			// beats rewriting it in place. A crash in that window
-			// leaves what a dead owner leaves anyway.
-			if err = conn.Remove(finalPath); err == nil {
-				err = conn.Rename(tmp, finalPath)
-			}
 		}
 	}
 	if err != nil {
-		_ = conn.Remove(tmp)
+		_ = conn.Remove(ctx, tmp)
 		return 0, err
 	}
 
