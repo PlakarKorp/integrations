@@ -12,4 +12,4 @@ connectors:
 - type: exporter
   executable: webdav-exporter
   protocols: [dav, davs]
-  validator: ./plugin/importer/dav.json
+  validator: ./plugin/exporter/dav.json

@@ -15,13 +15,11 @@ import (
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
 	"github.com/emersion/go-webdav"
-	"golang.org/x/sync/errgroup"
 )
 
 type WebDAV struct {
-	client      *webdav.Client
-	location    *url.URL
-	concurrency int
+	client   *webdav.Client
+	location *url.URL
 }
 
 // CustomUserAgentTransport override HTTP client to change User-Agent
@@ -42,13 +40,24 @@ func init() {
 	_ = integration.RegisterExporter("davs", 0, NewExporter)
 }
 
+// noRedirect makes the HTTP client hand 3xx answers back instead of
+// following them.  net/http would otherwise forward the Authorization
+// header to a same-host http:// target (a TLS downgrade) and turn a PUT
+// or MKCOL into a bodyless GET on 301/302/303, so a redirected restore
+// would report success without writing anything.  go-webdav turns the
+// 3xx into an error, which is what we want.
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 func New(ctx context.Context, opts *integration.Options, name string, params map[string]string, baseClient webdav.HTTPClient) (*WebDAV, error) {
 
 	customTransport := &CustomUserAgentTransport{Transport: http.DefaultTransport}
 
 	if baseClient == nil {
 		baseClient = &http.Client{
-			Transport: customTransport,
+			Transport:     customTransport,
+			CheckRedirect: noRedirect,
 		}
 	}
 
@@ -89,9 +98,8 @@ func New(ctx context.Context, opts *integration.Options, name string, params map
 	}
 
 	return &WebDAV{
-		client:      client,
-		location:    loc,
-		concurrency: opts.MaxConcurrency,
+		client:   client,
+		location: loc,
 	}, nil
 }
 
@@ -105,24 +113,45 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, pa
 
 func (w *WebDAV) Type() string          { return "webdav" }
 func (w *WebDAV) Origin() string        { return w.location.Host }
-func (w *WebDAV) Root() string          { return w.location.Path }
+func (w *WebDAV) Root() string          { return path.Clean(w.location.Path) }
 func (w *WebDAV) Flags() location.Flags { return 0 }
 
+// collection returns p in the form servers expect for a collection, with a
+// trailing slash.  Apache mod_dav answers a PROPFIND or MKCOL on a
+// collection named without it with a 301 to the slashed form, which we
+// refuse to follow (see noRedirect).
+func collection(p string) string {
+	if strings.HasSuffix(p, "/") {
+		return p
+	}
+	return p + "/"
+}
+
+// stat looks p up as given and, should that fail and p not carry a trailing
+// slash, once more as a collection.  The location given to the connector may
+// be either a collection or a single file, and only the server knows which.
+func (w *WebDAV) stat(ctx context.Context, p string) (*webdav.FileInfo, error) {
+	fi, err := w.client.Stat(ctx, p)
+	if err != nil && !strings.HasSuffix(p, "/") {
+		if cfi, cerr := w.client.Stat(ctx, collection(p)); cerr == nil {
+			return cfi, nil
+		}
+	}
+	return fi, err
+}
+
 func (w *WebDAV) Ping(ctx context.Context) error {
-	_, err := w.client.Stat(ctx, w.location.Path)
+	_, err := w.stat(ctx, w.location.Path)
 	return err
 }
 
 func (w *WebDAV) Import(ctx context.Context, records chan<- *integration.Record, results <-chan *integration.Result) (map[string]string, error) {
 	defer close(records)
 
-	var wg errgroup.Group
-	wg.SetLimit(w.concurrency)
-
 	return nil, w.walk(ctx, func(p string, sb *webdav.FileInfo, err error) error {
 		if err != nil {
 			err = fmt.Errorf("failed to walk %s: %w", p, err)
-			if p == w.location.Path {
+			if p == w.Root() && !errors.Is(err, errNotMember) {
 				return err
 			}
 			records <- integration.NewError(p, err)
@@ -137,7 +166,8 @@ func (w *WebDAV) Import(ctx context.Context, records chan<- *integration.Record,
 		}
 
 		if sb.IsDir {
-			finfo.Lmode = fs.ModeDir
+			finfo.Lmode = fs.ModeDir | 0755
+			finfo.Lsize = 0
 		}
 
 		records <- integration.NewRecord(p, "", finfo, nil, func() (io.ReadCloser, error) {
@@ -164,6 +194,23 @@ func contained(root, pathname string) (string, error) {
 	return joined, nil
 }
 
+// mkdir creates dest as a collection, accepting one that already exists:
+// restores routinely land in a collection that is already there, starting
+// with the restore root itself, and MKCOL on an existing one is a 405.
+func (w *WebDAV) mkdir(ctx context.Context, dest string) error {
+	if fi, err := w.client.Stat(ctx, collection(dest)); err == nil {
+		if !fi.IsDir {
+			return fmt.Errorf("%s exists and is not a collection", dest)
+		}
+		return nil
+	}
+
+	if err := w.client.Mkdir(ctx, collection(dest)); err != nil {
+		return fmt.Errorf("cannot mkdir %s: %w", dest, err)
+	}
+	return nil
+}
+
 func (w *WebDAV) Export(ctx context.Context, _ map[string]string, records <-chan *integration.Record, results chan<- *integration.Result) error {
 	defer close(results)
 
@@ -173,19 +220,14 @@ func (w *WebDAV) Export(ctx context.Context, _ map[string]string, records <-chan
 			continue
 		}
 
-		dest, err := contained(w.location.Path, record.Pathname)
+		dest, err := contained(w.Root(), record.Pathname)
 		if err != nil {
 			results <- record.Error(err)
 			continue
 		}
 
 		if record.FileInfo.IsDir() {
-			err := w.client.Mkdir(ctx, dest)
-			if err != nil {
-				err = fmt.Errorf("cannot mkdir %s: %w",
-					dest, err)
-			}
-			results <- record.Error(err)
+			results <- record.Error(w.mkdir(ctx, dest))
 			continue
 		}
 
@@ -201,11 +243,13 @@ func (w *WebDAV) Export(ctx context.Context, _ map[string]string, records <-chan
 			continue
 		}
 
-		if _, err := io.Copy(fp, record.Reader); err != nil {
-			_ = fp.Close()
-			err = fmt.Errorf("write failed: %w", err)
-			results <- record.Error(err)
-			continue
+		if record.Reader != nil {
+			if _, err := io.Copy(fp, record.Reader); err != nil {
+				_ = fp.Close()
+				err = fmt.Errorf("write failed: %w", err)
+				results <- record.Error(err)
+				continue
+			}
 		}
 
 		if err := fp.Close(); err != nil {
