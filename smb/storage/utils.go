@@ -68,6 +68,9 @@ func writeFileAtomic(ctx context.Context, conn *plakarsmb.Conn, finalPath string
 	}
 
 	if exists == replaceExisting {
+		// Samba refuses to replace a file another client holds open,
+		// so a refresh can fail while a reader has the lock open; the
+		// refresher retries, and the lock stays whole throughout.
 		err = conn.Replace(ctx, tmp, finalPath)
 	} else {
 		err = conn.Rename(ctx, tmp, finalPath)
