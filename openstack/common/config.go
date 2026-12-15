@@ -96,7 +96,7 @@ func ParseConfig(params map[string]string) (*Config, error) {
 	projectName := params["openstack_project_name"]
 	switch {
 	case params["openstack_trust_id"] != "":
-		// The trust names the project; Keystone rejects a second scope.
+		// We cannot accept both Project ID / Name and a Trust ID, fail if both found
 		if projectID != "" || projectName != "" {
 			return nil, ErrTrustProject
 		}
