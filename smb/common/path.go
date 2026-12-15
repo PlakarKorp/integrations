@@ -22,7 +22,7 @@ import "strings"
 // into the share-relative form go-smb wants: forward slashes, no leading
 // separator, and "." for the share root. go-smb turns '/' into '\' itself.
 func SharePath(p string) string {
-	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimLeft(p, "/")
 	if p == "" {
 		return "."
 	}
