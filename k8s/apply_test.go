@@ -57,6 +57,7 @@ func newApplyTestK8s() *k8s {
 		mapper:        restmapper.NewDeferredDiscoveryRESTMapperWithContext(discovercache),
 		dclient:       dynamicfake.NewSimpleDynamicClient(scheme.Scheme),
 		remapped:      make(map[remapKey]string),
+		restoredPVCs:  make(map[string]bool),
 	}
 }
 

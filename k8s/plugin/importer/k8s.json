@@ -19,6 +19,46 @@
     "labels": {
       "type": "string",
       "description": "Optional kubernetes label selector"
+    },
+    "data": {
+      "type": "string",
+      "enum": [
+        "true",
+        "false"
+      ],
+      "default": "true",
+      "description": "Optional, back up the data of the PVCs along with the manifests.  false backs up the manifests only."
+    },
+    "csi": {
+      "type": "string",
+      "enum": [
+        "true",
+        "false"
+      ],
+      "default": "true",
+      "description": "Optional, back up the PVC data from CSI snapshots, and the VM disks from VirtualMachineSnapshots.  false backs up the live PVCs instead."
+    },
+    "volume_snapshot_class": {
+      "type": "string",
+      "description": "Volume snapshot class to use for the PVC snapshots.  Required unless data or csi is false."
+    },
+    "node_affinity": {
+      "type": "string",
+      "description": "Optional node affinity for the kubelet pod, as the YAML or JSON body of a pod's spec.affinity.nodeAffinity"
+    },
+    "kubelet_image": {
+      "type": "string",
+      "description": "Optional kubelet image to use"
+    },
+    "fs_access": {
+      "type": "string",
+      "enum": [
+        "default",
+        "read",
+        "full"
+      ],
+      "default": "read",
+      "description": "Optional file access capabilities granted to the pod: default to not gain extra capabilities, read to only gain read capabilities, or full to gain write capabilities as well."
     }
   }
 }

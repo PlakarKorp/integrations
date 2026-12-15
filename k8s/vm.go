@@ -15,7 +15,6 @@ import (
 	"github.com/PlakarKorp/integration-sdk"
 	sdkclient "github.com/PlakarKorp/integration-sdk/client"
 	"github.com/PlakarKorp/integrations/k8s/mtls"
-	"github.com/PlakarKorp/integrations/k8s/tee"
 	vs "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -215,50 +214,65 @@ func vmconfig(content *snapshotv1beta1.VirtualMachineSnapshotContent) ([]byte, e
 	return yaml.Marshal(&vm)
 }
 
-func manifest(records chan<- *integration.Record, results <-chan *integration.Result, pathname string, content []byte) error {
-	records <- integration.NewRecord(pathname, "", integration.FileInfo{
+// manifest sends content as pathname.  It doesn't wait for the result:
+// kloset may hold it back until more records come.
+func manifest(ctx context.Context, m *mux, pathname string, content []byte) error {
+	return m.send(ctx, integration.NewRecord(pathname, "", integration.FileInfo{
 		Lname:    path.Base(pathname),
 		Lsize:    int64(len(content)),
 		Lmode:    0644,
 		LmodTime: time.Now(),
 	}, nil, func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(content)), nil
-	})
-
-	res, ok := <-results
-	if !ok {
-		return fmt.Errorf("results channel closed while waiting for an ack for %s", pathname)
-	}
-	return res.Err
+	}))
 }
 
-func (k *k8s) backupDisk(ctx context.Context, ns, prefix string, pvc *corev1.PersistentVolumeClaim, records chan<- *integration.Record, results <-chan *integration.Result) error {
-	fp, err := k.fsServer(ctx, "backup", ns, pvc, true)
-	if err != nil {
-		return fmt.Errorf("failed to create the pod: %w", err)
-	}
-	defer k.delpod(ctx, fp.pod)
-
-	return k.podBackup(ctx, fp, prefix, records, results)
-}
-
-func (k *k8s) backupVM(ctx context.Context, ns, name string, records chan<- *integration.Record, results <-chan *integration.Result) error {
+// snapshotvm takes a VirtualMachineSnapshot of the VM and returns it with
+// its content.  The snapshot, if not nil, has to be deleted even on error.
+func (k *k8s) snapshotvm(ctx context.Context, ns, name string) (*snapshotv1beta1.VirtualMachineSnapshot, *snapshotv1beta1.VirtualMachineSnapshotContent, error) {
 	vms, err := k.genvmsnap(ctx, ns, name)
 	if err != nil {
-		return fmt.Errorf("failed to snapshot vm %s/%s: %w", ns, name, err)
+		return nil, nil, fmt.Errorf("failed to snapshot vm %s/%s: %w", ns, name, err)
 	}
-	defer k.delvmsnap(ctx, vms)
 
 	if err := consistentvm(vms); err != nil {
 		log.Printf("VirtualMachineSnapshot %s/%s is not application-consistent: %s",
 			ns, name, err)
 	}
 
+	if vms.Status == nil || vms.Status.VirtualMachineSnapshotContentName == nil {
+		return vms, nil, fmt.Errorf("virtualmachinesnapshot %s/%s has no content",
+			ns, vms.Name)
+	}
+
 	contentName := *vms.Status.VirtualMachineSnapshotContentName
 	content, err := k.kubevirtClient.SnapshotV1beta1().VirtualMachineSnapshotContents(ns).
 		Get(ctx, contentName, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("failed to get virtualmachinesnapshotcontent %s/%s: %w", ns, contentName, err)
+		return vms, nil, fmt.Errorf("failed to get virtualmachinesnapshotcontent %s/%s: %w", ns, contentName, err)
+	}
+	return vms, content, nil
+}
+
+// claimOf is the PVC backing a VM volume, if any.  A DataVolume's PVC has
+// its name.
+func claimOf(vol kvcorev1.Volume) string {
+	switch {
+	case vol.PersistentVolumeClaim != nil:
+		return vol.PersistentVolumeClaim.ClaimName
+	case vol.DataVolume != nil:
+		return vol.DataVolume.Name
+	}
+	return ""
+}
+
+func (k *k8s) backupVM(ctx context.Context, ns, name string, m *mux) error {
+	vms, content, err := k.snapshotvm(ctx, ns, name)
+	if vms != nil {
+		defer k.delvmsnap(ctx, vms)
+	}
+	if err != nil {
+		return err
 	}
 
 	disks, err := k.gendisksnap(ctx, vms, content)
@@ -271,48 +285,19 @@ func (k *k8s) backupVM(ctx context.Context, ns, name string, records chan<- *int
 		return fmt.Errorf("failed to extract vm config: %w", err)
 	}
 
-	if err := manifest(records, results, "/vm.yaml", cfg); err != nil {
+	if err := manifest(ctx, m, "/vm.yaml", cfg); err != nil {
 		return fmt.Errorf("failed to write /vm.yaml: %w", err)
 	}
 
+	volumes := make([]volume, 0, len(disks))
 	for _, disk := range disks {
-		pvc, err := k.pvcFromSnap(ctx, ns, disk.snapshot, disk.origPVC)
-		if err != nil {
-			return fmt.Errorf("failed to clone disk %q: %w", disk.volumeName, err)
-		}
-
-		// manually fill the TypeMeta since it's left empty by
-		// client-go.  Also, we need to recreate the original
-		// claim, not the clone we're backing up.
-		orig := *disk.origPVC
-		orig.TypeMeta = metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "PersistentVolumeClaim",
-		}
-
-		content, err := yaml.Marshal(&orig)
-		if err != nil {
-			k.delpvc(ctx, pvc)
-			return fmt.Errorf("failed to marshal disk %q config: %w",
-				disk.volumeName, err)
-		}
-
-		pathname := path.Join("/", disk.volumeName, "config.yaml")
-		if err := manifest(records, results, pathname, content); err != nil {
-			k.delpvc(ctx, pvc)
-			return fmt.Errorf("failed to write %s: %w", pathname, err)
-		}
-
-		prefix := path.Join("/", disk.volumeName, "data")
-		if err := k.backupDisk(ctx, ns, prefix, pvc, records, results); err != nil {
-			k.delpvc(ctx, pvc)
-			return fmt.Errorf("failed to back up disk %q: %w", disk.volumeName, err)
-		}
-
-		k.delpvc(ctx, pvc)
+		volumes = append(volumes, volume{
+			dir:      path.Join("/", disk.volumeName),
+			pvc:      disk.origPVC,
+			snapshot: disk.snapshot,
+		})
 	}
-
-	return nil
+	return k.streamVolumes(ctx, volumes, m)
 }
 
 // restorablepvc transforms the given pvc into something that we can
@@ -481,9 +466,8 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 
 	var (
 		vmconf     []byte
-		currentexp *tee.Exporter
+		current    *volumeRestore
 		currentvol string
-		prefix     string
 	)
 
 	for record := range records {
@@ -521,8 +505,8 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 
 		if rest == "config.yaml" {
 			// new pvc.
-			if currentexp != nil {
-				if err := currentexp.Wait(); err != nil {
+			if current != nil {
+				if err := current.wait(); err != nil {
 					// small lie: this record is not even
 					// considered, yet we're acknowleging
 					// for good measure, while returning an
@@ -530,50 +514,17 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 					results <- record.Ok()
 					return err
 				}
-				currentexp = nil
+				current = nil
 			}
 
-			b, err := io.ReadAll(record.Reader)
+			var err error
+			current, err = k.startVolume(ctx, record, ns, path.Join("/", vol, "data"))
 			if err != nil {
-				err = fmt.Errorf("failed to read %q: %w", record.Pathname, err)
 				results <- record.Error(err)
 				return err
 			}
 
-			pvc, err := pvcfrom(b)
-			if err != nil {
-				err = fmt.Errorf("failed to parse %q as pvc: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			// apply() is going to remap the manifest
-			// anyway, keep track of the right namespace.
-			pvc.Namespace = ns
-
-			b, err = yaml.Marshal(pvc)
-			if err != nil {
-				err = fmt.Errorf("failed to marshal %q as pvc: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			if err := k.apply(ctx, record.Pathname, bytes.NewReader(b)); err != nil {
-				err = fmt.Errorf("failed to apply pvc %q: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			exp, err := k.exporterfor(ctx, pvc)
-			if err != nil {
-				err = fmt.Errorf("failed to apply pvc %q: %w", record.Pathname, err)
-				results <- record.Error(err)
-				return err
-			}
-
-			currentexp = tee.New(ctx, exp)
 			currentvol = vol
-			prefix = path.Join("/", vol, "data")
 			results <- record.Ok()
 			continue
 		}
@@ -589,31 +540,24 @@ func (k *k8s) restoreVM(ctx context.Context, ns, name string, records <-chan *in
 			return err
 		}
 
-		if currentexp == nil {
+		if current == nil {
 			err := fmt.Errorf("missing PVC config.yaml before data for volume %s", vol)
 			results <- record.Error(err)
 			return err
 		}
 
-		pathname := strings.TrimPrefix(record.Pathname, prefix)
-		newrecord := *record
-		newrecord.Pathname = pathname
-		newrecord.FileInfo.Lname = path.Base(pathname)
-
-		res, err := currentexp.Push(&newrecord)
-		if err != nil {
-			results <- record.Error(err)
-			return err
+		res, err := current.push(record)
+		results <- res
+		if err == nil {
+			err = res.Err
 		}
-
-		results <- &integration.Result{Record: *record, Err: res.Err}
-		if res.Err != nil {
-			return res.Err
+		if err != nil {
+			return err
 		}
 	}
 
-	if currentexp != nil {
-		if err := currentexp.Wait(); err != nil {
+	if current != nil {
+		if err := current.wait(); err != nil {
 			return fmt.Errorf("failed to close exporter for pvc %s: %w", currentvol, err)
 		}
 	}

@@ -114,10 +114,10 @@ func TestWalkResourcesClusterWide(t *testing.T) {
 	records, err := runWalk(t, k)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		"/default/_/Pod/v1/web-1.yaml",
-		"/default/_/Pod/v1/web-2.yaml",
-		"/other/_/Pod/v1/other-1.yaml",
-		"/_/_/Namespace/v1/prod.yaml",
+		"/default/resources/Pod.v1/web-1.yaml",
+		"/default/resources/Pod.v1/web-2.yaml",
+		"/other/resources/Pod.v1/other-1.yaml",
+		"/.cluster/Namespace.v1/prod.yaml",
 	}, paths(records))
 }
 
@@ -132,7 +132,7 @@ func TestWalkResourcesNamespaceFiltering(t *testing.T) {
 
 	records, err := runWalk(t, k)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"/default/_/Pod/v1/web-1.yaml"}, paths(records))
+	require.ElementsMatch(t, []string{"/default/resources/Pod.v1/web-1.yaml"}, paths(records))
 }
 
 func withListError(k *k8s, resource string, err error) {
@@ -163,7 +163,7 @@ func TestWalkResourcesRecordsForbiddenAsError(t *testing.T) {
 	records, err := runWalk(t, k)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
-	require.Equal(t, "/_/_/Pod/v1", records[0].Pathname)
+	require.Equal(t, "/_/resources/Pod.v1", records[0].Pathname)
 	require.Error(t, records[0].Err)
 }
 
@@ -214,4 +214,18 @@ func TestClassifyListErrorContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.Equal(t, walkAbort, classifyListError(ctx, errors.New("whatever")))
+}
+
+func TestResourcePath(t *testing.T) {
+	t.Parallel()
+
+	deploy := schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
+	vm := schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachine"}
+
+	require.Equal(t, "/test/resources/Deployment.v1.apps/web.yaml",
+		resourcePath(true, "test", deploy, "web.yaml"))
+	require.Equal(t, "/test/resources/VirtualMachine.v1.kubevirt.io/vm.yaml",
+		resourcePath(true, "test", vm, "vm.yaml"))
+	require.Equal(t, "/test/resources/Deployment.v1.apps",
+		resourcePath(true, "test", deploy, ""))
 }
