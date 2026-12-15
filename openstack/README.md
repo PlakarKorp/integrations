@@ -44,6 +44,23 @@ or with a username and password:
 | `openstack_project_id` or `openstack_project_name` | Project to scan |
 | `openstack_domain_name` | User and project domain (default `Default`) |
 
+or with a username and password and a Keystone trust, to work in a project
+that delegated roles to the user:
+
+| Key | Description |
+|-----|-------------|
+| `openstack_auth_url` | Keystone v3 URL |
+| `openstack_username`, `openstack_password` | The trustee's credentials |
+| `openstack_trust_id` | Trust that scopes the token to the trustor's project; replaces `openstack_project_id` and `openstack_project_name` |
+| `openstack_domain_name` | The trustee's domain (default `Default`) |
+
+The trustor creates the trust in their project, with the trustee as its
+user and the roles the connector needs, e.g.
+`openstack trust create --project <project> --role member <trustor> <trustee>`.
+The connector authenticates on every run and re-authenticates when its
+token expires, so no token has to be handed over or refreshed. Deleting the
+trust revokes access.
+
 Optional: `openstack_region`, a comma-separated list of regions to scan
 (default: all regions in the catalog).
 

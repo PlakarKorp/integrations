@@ -61,6 +61,57 @@ func TestSchema(t *testing.T) {
 			valid: true,
 		},
 		{
+			name: "password with trust",
+			params: map[string]string{
+				"openstack_auth_url": keystoneURL,
+				"openstack_username": "trustee",
+				"openstack_password": "pass",
+				"openstack_trust_id": "t1",
+			},
+			valid: true,
+		},
+		{
+			name: "trust with project id",
+			params: map[string]string{
+				"openstack_auth_url":   keystoneURL,
+				"openstack_username":   "trustee",
+				"openstack_password":   "pass",
+				"openstack_trust_id":   "t1",
+				"openstack_project_id": "p1",
+			},
+			valid: false,
+		},
+		{
+			name: "trust with project name",
+			params: map[string]string{
+				"openstack_auth_url":     keystoneURL,
+				"openstack_username":     "trustee",
+				"openstack_password":     "pass",
+				"openstack_trust_id":     "t1",
+				"openstack_project_name": "tenant",
+			},
+			valid: false,
+		},
+		{
+			name: "trust without password",
+			params: map[string]string{
+				"openstack_auth_url": keystoneURL,
+				"openstack_username": "trustee",
+				"openstack_trust_id": "t1",
+			},
+			valid: false,
+		},
+		{
+			name: "empty trust id",
+			params: map[string]string{
+				"openstack_auth_url": keystoneURL,
+				"openstack_username": "trustee",
+				"openstack_password": "pass",
+				"openstack_trust_id": "",
+			},
+			valid: false,
+		},
+		{
 			name: "no auth url",
 			params: map[string]string{
 				"openstack_username":     "user",

@@ -50,6 +50,17 @@ func TestExporterSchema(t *testing.T) {
 		{name: "no region", drop: []string{"openstack_region"}},
 		{name: "two regions", edit: map[string]string{"openstack_region": "RegionOne,RegionTwo"}},
 		{name: "empty credential secret", edit: map[string]string{"openstack_application_credential_secret": ""}},
+		{
+			name:  "password with trust",
+			edit:  map[string]string{"openstack_username": "trustee", "openstack_password": "pass", "openstack_trust_id": "t1"},
+			drop:  []string{"openstack_application_credential_id", "openstack_application_credential_secret"},
+			valid: true,
+		},
+		{
+			name: "trust with project id",
+			edit: map[string]string{"openstack_username": "trustee", "openstack_password": "pass", "openstack_trust_id": "t1", "openstack_project_id": "p1"},
+			drop: []string{"openstack_application_credential_id", "openstack_application_credential_secret"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
