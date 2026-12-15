@@ -51,9 +51,10 @@ Then, back it up:
   redirected upload into a GET that reports success without writing anything.
 * Restoring into a collection that already exists is fine; a restore path
   that exists as a plain file where the snapshot has a directory is an error.
-* Only entries the server lists strictly below the collection being walked
-  are backed up. A server that lists its parent, a sibling or an unrelated
-  path as a member gets an error record for it instead of having it followed.
+* Only entries the server lists directly below the collection being walked
+  are backed up, once each. A server that lists its parent, a sibling, a
+  deeper descendant or an unrelated path as a member gets an error record
+  for it instead of having it followed.
 * Files are recorded with mode `0644` and directories with `0755`: WebDAV
   carries no permissions, ownership or extended attributes, and none are
   restored.

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"strings"
 
 	"github.com/emersion/go-webdav"
 )
@@ -18,9 +17,9 @@ type walkDirFunc func(path string, finfo *webdav.FileInfo, err error) error
 // be the root's, so Import must not take it for a failure of the root.
 var errNotMember = errors.New("not a member of the collection it was listed in")
 
-// childOf reports whether p is strictly below dir.
+// childOf reports whether p is directly below dir.
 func childOf(dir, p string) bool {
-	return strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/") && p != dir
+	return p != dir && path.Dir(p) == dir
 }
 
 func (w *WebDAV) walkdir(ctx context.Context, finfo *webdav.FileInfo, fn walkDirFunc) error {
@@ -37,6 +36,7 @@ func (w *WebDAV) walkdir(ctx context.Context, finfo *webdav.FileInfo, fn walkDir
 		return fn(finfo.Path, nil, err)
 	}
 
+	seen := make(map[string]struct{}, len(dirents))
 	for i := range dirents {
 		// readdir seems to return the directory itself, too
 		dirents[i].Path = path.Clean(dirents[i].Path)
@@ -44,10 +44,12 @@ func (w *WebDAV) walkdir(ctx context.Context, finfo *webdav.FileInfo, fn walkDir
 			continue
 		}
 
-		// Only ever descend: the hrefs come from the server, and one
-		// that points at a parent, a sibling or anywhere else would
-		// otherwise be recorded under this collection and, if it is a
-		// parent, walked again without end.
+		// Only ever step down one level: the hrefs come from the
+		// server, and one that points at a parent, a sibling or
+		// anywhere else would otherwise be recorded under this
+		// collection and, if it is a parent, walked again without end.
+		// One further down would be recorded without its parents, and
+		// a second time when they are walked.
 		if !childOf(finfo.Path, dirents[i].Path) {
 			err := fmt.Errorf("server listed %q under %q: %w", dirents[i].Path, finfo.Path, errNotMember)
 			if err := fn(dirents[i].Path, nil, err); err != nil {
@@ -55,6 +57,12 @@ func (w *WebDAV) walkdir(ctx context.Context, finfo *webdav.FileInfo, fn walkDir
 			}
 			continue
 		}
+
+		// a member listed twice is recorded once
+		if _, dup := seen[dirents[i].Path]; dup {
+			continue
+		}
+		seen[dirents[i].Path] = struct{}{}
 
 		if err := w.walkdir(ctx, &dirents[i], fn); err != nil {
 			if errors.Is(err, fs.SkipDir) {

@@ -330,3 +330,54 @@ func TestWalkRefusesEscapingMembers(t *testing.T) {
 	}
 	require.Len(t, failed, 3)
 }
+
+// TestWalkDirectMembersOnce: a server that lists a deeper descendant as a
+// member, or a member twice, used to have the first recorded without its
+// parents and the second recorded twice.
+func TestWalkDirectMembersOnce(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var members []string
+		switch strings.TrimSuffix(r.URL.Path, "/") {
+		case "/root":
+			members = []string{"/root/", "/root/a/", "/root/a/ok", "/root/ghost/file", "/root/x", "/root/x"}
+		case "/root/a":
+			members = []string{"/root/a/", "/root/a/ok"}
+		default:
+			members = []string{r.URL.Path}
+		}
+		if r.Header.Get("Depth") == "0" {
+			members = members[:1]
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = io.WriteString(w, multistatus(members...))
+	}))
+	defer srv.Close()
+
+	w, err := newwebdav(t.Context(), nil, "dav", "true", hostOf(srv)+"/root")
+	require.NoError(t, err)
+
+	records := make(chan *integration.Record)
+	var recorded []string
+	failed := make(map[string]error)
+	done := make(chan struct{})
+	go func() {
+		for record := range records {
+			if record.Err != nil {
+				failed[record.Pathname] = record.Err
+				continue
+			}
+			recorded = append(recorded, record.Pathname)
+		}
+		close(done)
+	}()
+
+	_, err = w.Import(t.Context(), records, nil)
+	<-done
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"/root", "/root/a", "/root/a/ok", "/root/x"}, recorded)
+
+	require.Error(t, failed["/root/ghost/file"], "a descendant listed above its parent must be reported")
+	require.Error(t, failed["/root/a/ok"], "even one its own parent lists too")
+	require.Len(t, failed, 2)
+}
