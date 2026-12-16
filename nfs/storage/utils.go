@@ -17,34 +17,55 @@
 package storage
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
-	"os"
+	"io/fs"
 	"path"
+	"time"
 
+	"github.com/PlakarKorp/go-nfs/nfs3"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
 )
+
+// cleanupTimeout bounds the removal of a temp file after a failed write.
+var cleanupTimeout = 10 * time.Second
+
+// openReader opens the file at p for streaming reads.
+func openReader(ctx context.Context, fsys *nfs3.FS, p string) (io.ReadCloser, error) {
+	f, err := fsys.Open(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
 
 // writeFileAtomic writes r to a temp file under tmpDir, then renames it to
 // finalPath, so a reader never observes a partially written file. NFSv3
 // RENAME is atomic (RFC 1813 §3.3.14) regardless of which directories the
 // temp and final names live in, as long as they're on the same export.
-func writeFileAtomic(conn *plakarnfs.Pool, finalPath, tmpDir string, perm os.FileMode, r io.Reader) (int64, error) {
+func writeFileAtomic(ctx context.Context, fsys *nfs3.FS, finalPath, tmpDir string, perm fs.FileMode, r io.Reader) (int64, error) {
 	tmp, err := tempName(tmpDir)
 	if err != nil {
 		return 0, err
 	}
 
+	// A cancelled write still has its temp file to remove, without
+	// waiting forever on a server that no longer answers.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
 	cr := &countingReader{r: r}
-	if err := conn.WriteFile(tmp, perm, cr); err != nil {
-		_ = conn.Remove(tmp)
+	if err := plakarnfs.WriteFile(ctx, fsys, tmp, perm, cr); err != nil {
+		_ = fsys.Remove(cleanup, tmp)
 		return 0, err
 	}
 
-	if err := conn.Rename(tmp, finalPath); err != nil {
-		_ = conn.Remove(tmp)
+	if err := fsys.Rename(ctx, tmp, finalPath); err != nil {
+		_ = fsys.Remove(cleanup, tmp)
 		return 0, err
 	}
 
@@ -72,37 +93,21 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// mkdirAll creates pathname and any missing parents, tolerating a directory
-// that already exists (NFS MKDIR errors if the target is already there).
-func mkdirAll(conn *plakarnfs.Pool, pathname string, perm os.FileMode) error {
-	if pathname == "" || pathname == "/" {
+// mkdirAll creates pathname and its missing parents. It looks before it
+// creates: a Linux server refuses MKDIR in a parent the caller cannot write
+// to before it notices the directory is already there.
+func mkdirAll(ctx context.Context, fsys *nfs3.FS, pathname string, perm fs.FileMode) error {
+	fi, err := fsys.Stat(ctx, pathname)
+	switch {
+	case err == nil && fi.IsDir():
 		return nil
+	case err == nil:
+		return fmt.Errorf("mkdir %q: not a directory", pathname)
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
 	}
-	if isDir(conn, pathname) {
-		return nil
+	if err := mkdirAll(ctx, fsys, path.Dir(pathname), perm); err != nil {
+		return err
 	}
-	if parent := path.Dir(pathname); parent != pathname {
-		if err := mkdirAll(conn, parent, perm); err != nil {
-			return err
-		}
-	}
-	if err := conn.Mkdir(pathname, perm); err != nil {
-		if isDir(conn, pathname) {
-			return nil
-		}
-		return fmt.Errorf("mkdir %q: %w", pathname, err)
-	}
-	return nil
-}
-
-func isDir(conn *plakarnfs.Pool, pathname string) bool {
-	attr, _, err := conn.Lookup(pathname)
-	if err != nil {
-		return false
-	}
-	if attr == nil {
-		// The export root has no attributes of its own but is always a directory.
-		return true
-	}
-	return plakarnfs.IsDir(attr)
+	return fsys.Mkdir(ctx, pathname, perm)
 }

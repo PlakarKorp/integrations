@@ -263,7 +263,7 @@ func TestStorePackfileRoundTrip(t *testing.T) {
 		t.Errorf("Get() = %d bytes, want %d bytes matching what was Put", len(got), len(content))
 	}
 
-	// Partial read, exercising OpenReaderRange.
+	// Partial read.
 	rg := &integration.Range{Offset: 10, Length: 20}
 	rdRange, err := s.Get(context.Background(), integration.StorageResourcePackfile, 0, mac, rg)
 	if err != nil {
@@ -367,8 +367,8 @@ func TestStoreGetMissingPackfileReturnsErrNotExist(t *testing.T) {
 }
 
 // TestStoreNestedOperations keeps a reader open while the same goroutine reads
-// another object and writes a third. A connection lock held for the lifetime
-// of a reader would never let this return.
+// another object and writes a third. A client serving one caller at a time
+// for as long as a reader is open would never let this return.
 func TestStoreNestedOperations(t *testing.T) {
 	s := newTestStore(t)
 	defer func() { _ = s.Close(context.Background()) }()

@@ -18,55 +18,45 @@ package importer
 
 import (
 	"context"
-	"os"
+	"io/fs"
 	"path"
-	"time"
 
+	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
-	"github.com/vmware/go-nfs-client/nfs"
 )
 
-// syntheticDirInfo describes the export root when the server returns no
-// attributes for it (the LOOKUP of "/" has no final component to attribute).
-func syntheticDirInfo(p string) integration.FileInfo {
-	return integration.NewFileInfo(path.Base(p), 0, os.ModeDir|0o755, time.Unix(0, 0), 0, 0, 0, 0, 1)
-}
-
 // walk traverses the export starting at the walk root, emitting one record per
-// entry. It uses NFSv3 READDIRPLUS, which returns names and attributes together,
-// so no extra round-trip per entry is needed.
+// entry. Listings use NFSv3 READDIRPLUS, which returns names and attributes
+// together, so no extra round-trip per entry is needed.
 func (imp *Importer) walk(ctx context.Context, records chan<- *integration.Record) error {
-	rootAttr, _, err := imp.conn.Lookup(imp.rootDir)
+	root, err := imp.fs.Lstat(ctx, imp.rootDir)
 	if err != nil {
 		records <- integration.NewError(imp.rootDir, err)
 		return nil
 	}
 
-	if rootAttr == nil {
-		// LOOKUP of the export root ("/") returns no attributes (there is no
-		// final path component to look up). The root of an NFS export is
-		// always a directory, so emit a synthetic directory record and
-		// descend into it.
-		records <- integration.NewRecord(imp.rootDir, "", syntheticDirInfo(imp.rootDir), []string{}, nil)
-		imp.walkDir(ctx, records, imp.rootDir)
-		return nil
-	}
+	imp.emit(ctx, records, imp.rootDir, root, nil)
 
-	imp.emit(records, imp.rootDir, path.Base(imp.rootDir), rootAttr)
-
-	if plakarnfs.IsDir(rootAttr) {
-		imp.walkDir(ctx, records, imp.rootDir)
+	if root.IsDir() {
+		imp.walkDir(ctx, records, imp.rootDir, nil, root.Handle)
 	}
 	return nil
 }
 
-func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Record, dir string) {
+// walkDir walks the directory dir, an entry of the listed directory parent.
+func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Record, dir string, parent, h []byte) {
 	if ctx.Err() != nil {
 		return
 	}
 
-	entries, err := imp.conn.ReadDirPlus(dir)
+	d, err := imp.openIn(ctx, dir, parent, h)
+	if err != nil {
+		records <- integration.NewError(dir, err)
+		return
+	}
+	entries, err := d.ReadDir(-1)
+	_ = d.Close()
 	if err != nil {
 		records <- integration.NewError(dir, err)
 		return
@@ -77,47 +67,40 @@ func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Re
 			return
 		}
 
-		name := entry.Name()
-		if name == "." || name == ".." {
-			continue
-		}
-		if !entry.Attr.IsSet {
-			// The server declined to return attributes for this entry; we
-			// can't classify or read it reliably, so surface it as an error
-			// rather than silently dropping it.
-			records <- integration.NewError(path.Join(dir, name), errMissingAttr)
-			continue
-		}
+		full := path.Join(dir, entry.Name())
 
-		attr := &entry.Attr.Attr
-		full := path.Join(dir, name)
-
-		if imp.excludes.IsExcluded(full, plakarnfs.IsDir(attr)) {
+		// Looks the entry up when the server sent no attributes for it.
+		// A File only lists nfs3 entries.
+		fi, err := entry.(*nfs3.DirEntry).Stat(ctx)
+		if err != nil {
+			records <- integration.NewError(full, err)
 			continue
 		}
 
-		imp.emit(records, full, name, attr)
+		if imp.excludes.IsExcluded(full, fi.IsDir()) {
+			continue
+		}
 
-		if plakarnfs.IsDir(attr) {
-			imp.walkDir(ctx, records, full)
+		imp.emit(ctx, records, full, fi, d.Handle())
+
+		if fi.IsDir() {
+			imp.walkDir(ctx, records, full, d.Handle(), nil)
 		}
 	}
 }
 
-// emit converts an NFS attribute into an integration.Record and pushes it onto
-// the channel, resolving symlink targets as needed.
-func (imp *Importer) emit(records chan<- *integration.Record, full, name string, attr *nfs.Fattr) {
-	fileinfo := plakarnfs.FileInfoFromAttr(name, attr)
-
+// emit converts an NFS entry into an integration.Record and pushes it onto the
+// channel, resolving symlink targets as needed.
+func (imp *Importer) emit(ctx context.Context, records chan<- *integration.Record, full string, fi *nfs3.FileInfo, dir []byte) {
 	var target string
-	if plakarnfs.IsSymlink(attr) {
-		if t, err := imp.conn.Readlink(full); err != nil {
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		t, err := imp.fs.Client.Readlink(ctx, fi.Handle)
+		if err != nil {
 			records <- integration.NewError(full, err)
 			return
-		} else {
-			target = t
 		}
+		target = t
 	}
 
-	records <- integration.NewRecord(full, target, fileinfo, []string{}, imp.open(full))
+	records <- integration.NewRecord(full, target, plakarnfs.FileInfo(fi), []string{}, imp.open(ctx, full, dir, fi.Handle))
 }

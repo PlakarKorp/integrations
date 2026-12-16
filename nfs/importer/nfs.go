@@ -17,10 +17,13 @@
 package importer
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"path"
 
+	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/exclude"
 	"github.com/PlakarKorp/integration-sdk/location"
@@ -34,8 +37,8 @@ func init() {
 type Importer struct {
 	opts *integration.Options
 
-	cfg  *plakarnfs.Config
-	conn *plakarnfs.Conn
+	cfg *plakarnfs.Config
+	fs  *nfs3.FS
 
 	rootDir  string
 	excludes *exclude.RuleSet
@@ -52,7 +55,7 @@ func NewImporter(appCtx context.Context, opts *integration.Options, name string,
 		return nil, fmt.Errorf("failed to setup exclude rules: %w", err)
 	}
 
-	conn, err := plakarnfs.Connect(cfg)
+	fsys, err := plakarnfs.Connect(appCtx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +63,7 @@ func NewImporter(appCtx context.Context, opts *integration.Options, name string,
 	return &Importer{
 		opts:     opts,
 		cfg:      cfg,
-		conn:     conn,
+		fs:       fsys,
 		rootDir:  cfg.Root,
 		excludes: excludes,
 	}, nil
@@ -88,18 +91,45 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 }
 
 func (imp *Importer) Ping(ctx context.Context) error {
-	_, _, err := imp.conn.Lookup(imp.rootDir)
+	_, err := imp.fs.Lstat(ctx, imp.rootDir)
 	return err
 }
 
 func (imp *Importer) Close(ctx context.Context) error {
-	return imp.conn.Close()
+	return imp.fs.Close(ctx)
 }
 
 // open is the lazy reader handed to Plakar; pulling the bytes of a record opens
-// the file on the shared, serialized connection.
-func (imp *Importer) open(p string) func() (io.ReadCloser, error) {
+// the file.
+func (imp *Importer) open(ctx context.Context, p string, dir, h []byte) func() (io.ReadCloser, error) {
 	return func() (io.ReadCloser, error) {
-		return imp.conn.OpenReader(p)
+		return imp.openIn(ctx, p, dir, h)
 	}
+}
+
+// openIn opens p, the entry its last component names in the directory handle
+// dir. A path is resolved again when it is opened, symlinks included, while
+// LOOKUP follows none: where the two disagree, p or a parent of it was swapped
+// for a symlink since it was listed, and would take the backup wherever that
+// points. The root has no listed parent: it must still be what was looked up
+// as h.
+func (imp *Importer) openIn(ctx context.Context, p string, dir, h []byte) (*nfs3.File, error) {
+	f, err := imp.fs.Open(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if dir != nil {
+		var res *nfs3.LOOKUP3resok
+		if res, err = imp.fs.Client.Lookup(ctx, dir, path.Base(p)); err == nil {
+			h = res.Object.Data
+		}
+	}
+	if err == nil && !bytes.Equal(f.Handle(), h) {
+		err = fmt.Errorf("%s: reached through a symbolic link", p)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
