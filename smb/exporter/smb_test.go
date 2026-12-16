@@ -90,7 +90,7 @@ func TestSafe(t *testing.T) {
 func TestExportOne_RejectsPathEscapingRoot(t *testing.T) {
 	p := &Exporter{rootDir: "/repo"}
 
-	err := p.exportOne(&integration.Record{Pathname: "/../../outside.txt"}, map[string]struct{}{})
+	err := p.exportOne(t.Context(), &integration.Record{Pathname: "/../../outside.txt"}, map[string]struct{}{})
 	if err == nil {
 		t.Fatal("expected exportOne to reject a pathname escaping the restore root")
 	}
@@ -124,7 +124,7 @@ func TestExportOne_RejectsBackslashEscape(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := p.exportOne(tt.record, map[string]struct{}{}); err == nil {
+			if err := p.exportOne(t.Context(), tt.record, map[string]struct{}{}); err == nil {
 				t.Fatal("expected exportOne to reject a backslash path escape")
 			}
 		})
@@ -159,7 +159,7 @@ func TestExportOne_RejectsNonDirectoryAtRoot(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := p.exportOne(tt.record, map[string]struct{}{}); err == nil {
+			if err := p.exportOne(t.Context(), tt.record, map[string]struct{}{}); err == nil {
 				t.Fatal("expected exportOne to reject a non-directory record at the restore root")
 			}
 		})

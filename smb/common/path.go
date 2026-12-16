@@ -19,14 +19,18 @@ package common
 import "strings"
 
 // SharePath converts a canonical "/abs/style" walk path (rooted at the share)
-// into the share-relative form go-smb2 wants: forward slashes, no leading
-// separator, and "." for the share root. go-smb2 rejects a leading separator
-// for non-absolute operations and normalizes '/' to '\' itself, so we only
-// need to drop the leading slash and special-case the root.
+// into the share-relative form go-smb wants: forward slashes, no leading
+// separator, and "." for the share root. go-smb turns '/' into '\' itself.
 func SharePath(p string) string {
-	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimLeft(p, "/")
 	if p == "" {
 		return "."
 	}
 	return p
+}
+
+// winPath is the wire form of p relative to the share root: backslashes and
+// no leading separator, as the target of a rename is spelled.
+func winPath(p string) string {
+	return strings.ReplaceAll(SharePath(p), "/", `\`)
 }

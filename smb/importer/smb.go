@@ -88,19 +88,19 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 }
 
 func (imp *Importer) Ping(ctx context.Context) error {
-	_, err := imp.conn.Lstat(imp.rootDir)
+	_, err := imp.conn.Lstat(ctx, imp.rootDir)
 	return err
 }
 
 func (imp *Importer) Close(ctx context.Context) error {
-	return imp.conn.Close()
+	return imp.conn.Close(ctx)
 }
 
 // open is the lazy reader handed to Plakar; pulling the bytes of a record opens
-// the file on the share. go-smb2 multiplexes requests, so open handles are safe
+// the file on the share. go-smb multiplexes requests, so open handles are safe
 // to read concurrently.
-func (imp *Importer) open(p string) func() (io.ReadCloser, error) {
+func (imp *Importer) open(ctx context.Context, p string) func() (io.ReadCloser, error) {
 	return func() (io.ReadCloser, error) {
-		return imp.conn.Open(p)
+		return imp.conn.Open(ctx, p)
 	}
 }
