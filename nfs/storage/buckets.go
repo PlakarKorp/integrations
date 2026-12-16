@@ -17,34 +17,35 @@
 package storage
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"iter"
 	"path"
 
+	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
-	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
 )
 
 // Buckets stores content-addressed blobs (packfiles or states) under 256
 // subdirectories keyed by the first byte of the MAC, matching the layout used
 // by the fs and sftp storage backends.
 type Buckets struct {
-	conn *plakarnfs.Pool
+	fs   *nfs3.FS
 	path string
 }
 
-func NewBuckets(conn *plakarnfs.Pool, path string) Buckets {
-	return Buckets{conn: conn, path: path}
+func NewBuckets(fsys *nfs3.FS, path string) Buckets {
+	return Buckets{fs: fsys, path: path}
 }
 
-func (b *Buckets) Create() error {
-	if err := mkdirAll(b.conn, b.path, 0o700); err != nil {
+func (b *Buckets) Create(ctx context.Context) error {
+	if err := mkdirAll(ctx, b.fs, b.path, 0o700); err != nil {
 		return err
 	}
 	for i := range 256 {
-		if err := b.conn.Mkdir(path.Join(b.path, fmt.Sprintf("%02x", i)), 0o700); err != nil {
+		if err := b.fs.Mkdir(ctx, path.Join(b.path, fmt.Sprintf("%02x", i)), 0o700); err != nil {
 			return fmt.Errorf("mkdir bucket %02x: %w", i, err)
 		}
 	}
@@ -55,10 +56,10 @@ func (b *Buckets) bucketPath(mac integration.MAC) string {
 	return path.Join(b.path, fmt.Sprintf("%02x", mac[0]), fmt.Sprintf("%064x", mac))
 }
 
-func (b *Buckets) List() iter.Seq2[*integration.StorageResourceEntry, error] {
+func (b *Buckets) List(ctx context.Context) iter.Seq2[*integration.StorageResourceEntry, error] {
 	return func(yield func(*integration.StorageResourceEntry, error) bool) {
 		for i := range 256 {
-			if !listDir(b.conn, path.Join(b.path, fmt.Sprintf("%02x", i)), yield) {
+			if !listDir(ctx, b.fs, path.Join(b.path, fmt.Sprintf("%02x", i)), yield) {
 				return
 			}
 		}
@@ -67,17 +68,17 @@ func (b *Buckets) List() iter.Seq2[*integration.StorageResourceEntry, error] {
 
 // listDir yields an entry for each MAC-named file in dir, and reports whether
 // the caller should go on.
-func listDir(conn *plakarnfs.Pool, dir string, yield func(*integration.StorageResourceEntry, error) bool) bool {
-	entries, err := conn.ReadDirPlus(dir)
+func listDir(ctx context.Context, fsys *nfs3.FS, dir string, yield func(*integration.StorageResourceEntry, error) bool) bool {
+	entries, err := fsys.ReadDir(ctx, dir)
 	if err != nil {
 		yield(nil, err)
 		return false
 	}
 	for _, entry := range entries {
-		if entry.FileName == "." || entry.FileName == ".." || entry.IsDir() {
+		if entry.IsDir() {
 			continue
 		}
-		t, err := hex.DecodeString(entry.FileName)
+		t, err := hex.DecodeString(entry.Name())
 		if err != nil || len(t) != 32 {
 			continue
 		}
@@ -88,18 +89,26 @@ func listDir(conn *plakarnfs.Pool, dir string, yield func(*integration.StorageRe
 	return true
 }
 
-func (b *Buckets) Get(mac integration.MAC) (io.ReadCloser, error) {
-	return b.conn.OpenReader(b.bucketPath(mac))
+func (b *Buckets) Get(ctx context.Context, mac integration.MAC) (io.ReadCloser, error) {
+	return openReader(ctx, b.fs, b.bucketPath(mac))
 }
 
-func (b *Buckets) GetRange(mac integration.MAC, rg *integration.Range) (io.ReadCloser, error) {
-	return b.conn.OpenReaderRange(b.bucketPath(mac), int64(rg.Offset), int64(rg.Length))
+// GetRange reads at most rg.Length bytes from rg.Offset.
+func (b *Buckets) GetRange(ctx context.Context, mac integration.MAC, rg *integration.Range) (io.ReadCloser, error) {
+	f, err := b.fs.Open(ctx, b.bucketPath(mac))
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.NewSectionReader(f, int64(rg.Offset), int64(rg.Length)), f}, nil
 }
 
-func (b *Buckets) Remove(mac integration.MAC) error {
-	return b.conn.Remove(b.bucketPath(mac))
+func (b *Buckets) Remove(ctx context.Context, mac integration.MAC) error {
+	return b.fs.Remove(ctx, b.bucketPath(mac))
 }
 
-func (b *Buckets) Put(mac integration.MAC, rd io.Reader) (int64, error) {
-	return writeFileAtomic(b.conn, b.bucketPath(mac), b.path, 0o600, rd)
+func (b *Buckets) Put(ctx context.Context, mac integration.MAC, rd io.Reader) (int64, error) {
+	return writeFileAtomic(ctx, b.fs, b.bucketPath(mac), b.path, 0o600, rd)
 }
