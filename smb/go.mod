@@ -3,8 +3,8 @@ module github.com/PlakarKorp/integrations/smb
 go 1.26.10
 
 require (
-	github.com/PlakarKorp/integration-sdk v1.1.5
-	github.com/hirochachacha/go-smb2 v1.1.0
+	github.com/PlakarKorp/go-smb v1.0.0
+	github.com/PlakarKorp/integration-sdk v1.1.8
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 )
@@ -26,7 +26,6 @@ require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
-	github.com/geoffgarside/ber v1.2.0 // indirect
 	github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 // indirect
 	github.com/go-git/go-billy/v5 v5.9.2 // indirect
 	github.com/go-git/go-git/v5 v5.19.3 // indirect
