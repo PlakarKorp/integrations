@@ -18,8 +18,10 @@ package importer
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"path"
+	"strings"
 
 	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
@@ -67,7 +69,14 @@ func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Re
 			return
 		}
 
-		full := path.Join(dir, entry.Name())
+		// A name is one path component: anything else would take the
+		// walk wherever the server chooses, the same directory included.
+		name := entry.Name()
+		if name == "" || strings.ContainsAny(name, "/\x00") {
+			records <- integration.NewError(dir, fmt.Errorf("server sent an invalid entry name: %q", name))
+			continue
+		}
+		full := path.Join(dir, name)
 
 		// Looks the entry up when the server sent no attributes for it.
 		// A File only lists nfs3 entries.

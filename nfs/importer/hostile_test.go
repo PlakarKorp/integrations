@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"io"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,53 @@ import (
 	"github.com/PlakarKorp/integration-sdk/exclude"
 	"github.com/PlakarKorp/integrations/nfs/internal/nfstest"
 )
+
+// renamingFS is a server that lies about the names in its directories:
+// the i-th entry of every listing is given names[i].
+type renamingFS struct {
+	vfs.FS
+
+	mu    sync.Mutex
+	names []string
+}
+
+func (r *renamingFS) rename(names ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.names = names
+}
+
+func (r *renamingFS) ReadDir(ctx context.Context, dir vfs.Handle, cookie uint64, verf [8]byte, count int) ([]vfs.DirEntry, [8]byte, bool, error) {
+	entries, verf, eof, err := r.FS.ReadDir(ctx, dir, cookie, verf, count)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range entries {
+		if i < len(r.names) {
+			entries[i].Name = r.names[i]
+		}
+	}
+	return entries, verf, eof, err
+}
+
+// hostile serves /data holding a directory, a file and a symlink, in that
+// order, under names of the server's choosing.
+func hostile(t testing.TB) (*renamingFS, *nfs3.FS) {
+	t.Helper()
+	srv := &renamingFS{FS: memfs.New(0, 0)}
+	fsys := nfstest.MountFS(t, srv)
+	ctx := context.Background()
+	for _, err := range []error{
+		fsys.MkdirAll(ctx, "data/a-dir/below", 0o755),
+		fsys.WriteFile(ctx, "data/b-file", []byte("content"), 0o644),
+		fsys.Symlink(ctx, "b-file", "data/c-link"),
+		fsys.WriteFile(ctx, "outside", []byte("outside the root"), 0o644),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return srv, fsys
+}
 
 // walked imports /data and returns its records in order, failing the test
 // if the walk does not come to an end.
@@ -40,6 +88,51 @@ func walked(t testing.TB, fsys *nfs3.FS) []*integration.Record {
 		t.Fatal("the walk did not end in time")
 	}
 	return out
+}
+
+// checkRecords checks what no server may make an import emit: a record
+// outside the root or an unclean pathname.
+func checkRecords(t testing.TB, recs []*integration.Record) {
+	t.Helper()
+	for _, r := range recs {
+		p := r.Pathname
+		if p != "/data" && !strings.HasPrefix(p, "/data/") {
+			t.Errorf("record %q is outside the root", p)
+		}
+		if p != path.Clean(p) || strings.ContainsRune(p, 0) {
+			t.Errorf("record %q is not a clean pathname", p)
+		}
+	}
+}
+
+func TestImportReportsNamesThatAreNotOneComponent(t *testing.T) {
+	for _, name := range []string{"x/..", "../outside", "..//", "a-dir/below", "/", "/etc", "nul\x00byte", "x/../../outside"} {
+		t.Run(name, func(t *testing.T) {
+			srv, fsys := hostile(t)
+			srv.rename(name)
+
+			recs := walked(t, fsys)
+			checkRecords(t, recs)
+
+			var reported bool
+			for _, r := range recs {
+				reported = reported || r.Err != nil
+			}
+			if !reported {
+				t.Errorf("the entry named %q was not reported as an error", name)
+			}
+			// The entries with honest names are still imported.
+			var names []string
+			for _, r := range recs {
+				if r.Err == nil {
+					names = append(names, r.Pathname)
+				}
+			}
+			if got, want := strings.Join(names, " "), "/data /data/b-file /data/c-link"; got != want {
+				t.Errorf("imported %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // swappingFS is a server on which someone else swaps entries as soon as the
@@ -163,4 +256,22 @@ func TestImportTakesEntriesReplacedAfterListing(t *testing.T) {
 	if !below {
 		t.Error("/data/dir/below: the directory that replaced /data/dir was not walked")
 	}
+}
+
+// FuzzImportHostileNames walks an export whose server names its entries as
+// it pleases.
+func FuzzImportHostileNames(f *testing.F) {
+	f.Add("x/..", "b-file", "c-link")
+	f.Add("../outside", "..", ".")
+	f.Add("a-dir", "a-dir", "a-dir")
+	f.Add("", "/", "//")
+	f.Add("a-dir/below", "nul\x00byte", "x/../../outside")
+	f.Add("a-dir/", "./b-file", "c-link/.")
+
+	// One server for the whole run: the listing is all that changes.
+	srv, fsys := hostile(f)
+	f.Fuzz(func(t *testing.T, dir, file, link string) {
+		srv.rename(dir, file, link)
+		checkRecords(t, walked(t, fsys))
+	})
 }
