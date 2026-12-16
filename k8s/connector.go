@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/PlakarKorp/integration-sdk"
@@ -52,6 +53,11 @@ type k8s struct {
 
 	portForward bool
 
+	// back up the PVC data along with the manifests, from snapshots
+	// if csi.
+	data bool
+	csi  bool
+
 	volumeSnapshotClass string
 	kubeletImage        string
 	kubeletCapas        []corev1.Capability
@@ -63,6 +69,10 @@ type k8s struct {
 	// objects already applied when remapping to a namespace, to
 	// warn about the ones collapsing onto each other.
 	remapped map[remapKey]string
+
+	// PVCs restored from their config.yaml, by "<ns>/<name>" in the
+	// backup: their manifest under resources is redundant.
+	restoredPVCs map[string]bool
 }
 
 func init() {
@@ -186,6 +196,7 @@ func New(
 	}
 
 	var namespace, pvcName, vmName, matchLabels, snapClass string
+	var data, csi bool
 
 	switch proto {
 	case "k8s+csi":
@@ -227,6 +238,22 @@ func New(
 				return nil, fmt.Errorf("failed to parse labels: %w", err)
 			}
 			matchLabels = l
+		}
+
+		if export {
+			break
+		}
+
+		if data, err = boolParam(params, "data", true); err != nil {
+			return nil, err
+		}
+		if csi, err = boolParam(params, "csi", true); err != nil {
+			return nil, err
+		}
+
+		snapClass = params["volume_snapshot_class"]
+		if data && csi && snapClass == "" {
+			return nil, errors.New("missing volume_snapshot_class option: set it, or csi=false to back up the live PVCs, or data=false to back up the manifests only")
 		}
 
 	default:
@@ -315,11 +342,14 @@ func New(
 		skipRootPermsAndTime: k8sOpts.skipRootPermsAndTime,
 		restoreFilters:       mergeMaps(neverRestore, k8sOpts.filters, ignoreResources),
 		volumeSnapshotClass:  snapClass,
+		data:                 data,
+		csi:                  csi,
 		kubeletImage:         kubeletImage,
 		kubeletCapas:         capas,
 		nodeAffinity:         nodeAffinity,
 
-		remapped: make(map[remapKey]string),
+		remapped:     make(map[remapKey]string),
+		restoredPVCs: make(map[string]bool),
 	}, nil
 }
 
@@ -398,13 +428,11 @@ func (k *k8s) Root() string {
 
 func (k *k8s) Flags() location.Flags {
 	var flags location.Flags
-	if k.proto == "k8s+csi" || k.proto == "k8s+pvc" || k.proto == "k8s+vm" {
+	if k.proto == "k8s+csi" || k.proto == "k8s+pvc" || k.proto == "k8s+vm" || k.data {
 		flags |= location.FLAG_STREAM | location.FLAG_NEEDACK
-		flags |= location.FLAG_NOCACHE
 	}
-	if k.proto == "k8s+vm" {
+	if k.proto == "k8s" || k.proto == "k8s+vm" {
 		flags |= location.FLAG_WALKDIRORDER
-		flags |= location.FLAG_NOCACHE
 	}
 	return flags
 }
@@ -450,15 +478,24 @@ func (k *k8s) Ping(ctx context.Context) error {
 }
 
 func (k *k8s) Import(ctx context.Context, records chan<- *integration.Record, results <-chan *integration.Result) (map[string]string, error) {
-	defer close(records)
+	if k.proto == "k8s" && !k.data {
+		defer close(records)
+		return nil, k.walkResources(ctx, records)
+	}
+
+	m := newMux(records, results)
+	defer m.Close()
 
 	switch k.proto {
 	case "k8s":
-		return nil, k.walkResources(ctx, records)
+		if err := k.walkResources(ctx, m.records); err != nil {
+			return nil, err
+		}
+		return nil, k.backupVolumes(ctx, m)
 	case "k8s+pvc", "k8s+csi":
-		return nil, k.backupPvc(ctx, k.namespace, k.pvcName, records, results)
+		return nil, k.backupPvc(ctx, k.namespace, k.pvcName, m)
 	case "k8s+vm":
-		return nil, k.backupVM(ctx, k.namespace, k.vmName, records, results)
+		return nil, k.backupVM(ctx, k.namespace, k.vmName, m)
 	default:
 		return nil, errors.ErrUnsupported
 	}
@@ -485,4 +522,17 @@ func (k *k8s) Export(ctx context.Context, _ map[string]string, records <-chan *i
 
 func (k *k8s) Close(ctx context.Context) error {
 	return nil
+}
+
+func boolParam(params map[string]string, name string, def bool) (bool, error) {
+	v, ok := params[name]
+	if !ok || v == "" {
+		return def, nil
+	}
+
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("bad %s %q: expected true or false", name, v)
+	}
+	return b, nil
 }

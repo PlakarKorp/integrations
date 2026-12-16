@@ -11,6 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+	kvcorev1 "kubevirt.io/api/core/v1"
+	kubevirtfake "kubevirt.io/client-go/kubevirt/fake"
 )
 
 func newInventoryTest(objs ...runtime.Object) *inventory {
@@ -229,4 +231,49 @@ func TestInventoryListNamespacesError(t *testing.T) {
 
 	_, err := runInventoryList(t, inv)
 	require.ErrorContains(t, err, "apiserver unreachable")
+}
+
+func TestInventoryReportsLabelsAsTags(t *testing.T) {
+	t.Parallel()
+
+	labels := map[string]string{
+		"app":                   "db",
+		"plakar.io/data-class":  "gold",
+		"plakar.io/environment": "prod",
+		"example.com/team":      "storage",
+	}
+	want := []string{
+		"app=db",
+		"example.com/team=storage",
+		"plakar:data-class=gold",
+		"plakar:environment=prod",
+	}
+
+	ns := nsObj("ns1")
+	ns.Labels = labels
+	pvc := pvcObj("ns1", "pvc1")
+	pvc.Labels = labels
+	vm := &kvcorev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{
+		Name: "vm1", Namespace: "ns1", UID: "uid1", Labels: labels,
+	}}
+
+	inv := newInventoryTest(ns, pvc)
+	inv.clientset.(*k8sfake.Clientset).Resources = []*metav1.APIResourceList{
+		{GroupVersion: kvcorev1.GroupVersion.String()},
+	}
+	inv.kubevirtClient = kubevirtfake.NewSimpleClientset(vm)
+
+	entries, err := runInventoryList(t, inv)
+	require.NoError(t, err)
+
+	tags := map[string][]string{}
+	for _, e := range entries {
+		tags[e.URN] = e.Tags
+	}
+	require.Equal(t, map[string][]string{
+		"k8s:cluster":      nil,
+		"k8s:ns-ns1":       want,
+		"k8s:ns1:pvc1":     want,
+		"k8s:ns1:vm1:uid1": want,
+	}, tags, "labels are reported as sorted key=value tags, plakar.io/ becoming plakar:")
 }

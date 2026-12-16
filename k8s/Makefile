@@ -3,7 +3,7 @@ EXT	=
 
 PLAKAR	= plakar
 DOCKER	= docker
-VERSION	= v1.1.15
+VERSION	= v1.1.16
 
 # Lint rules and tool versions come from PlakarKorp/QA at this version, as in CI.
 QA_VERSION != cat .qa-version

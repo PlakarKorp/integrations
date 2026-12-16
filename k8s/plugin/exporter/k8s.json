@@ -19,6 +19,24 @@
     "ignore_resources": {
       "type": "string",
       "description": "Optional semicolon-separated list of group/Kind to leave out of the restore, e.g. \"apps/Deployment;cert-manager.io/Certificate;/ConfigMap\". The group is the full API group, empty for the core group, the kind matches the case."
+    },
+    "node_affinity": {
+      "type": "string",
+      "description": "Optional node affinity for the kubelet pod restoring PVC data, as the YAML or JSON body of a pod's spec.affinity.nodeAffinity"
+    },
+    "kubelet_image": {
+      "type": "string",
+      "description": "Optional kubelet image to use to restore PVC data"
+    },
+    "fs_access": {
+      "type": "string",
+      "enum": [
+        "default",
+        "read",
+        "full"
+      ],
+      "default": "full",
+      "description": "Optional file access capabilities granted to the pod restoring PVC data: default to not gain extra capabilities, read to only gain read capabilities, or full to gain write capabilities as well."
     }
   }
 }

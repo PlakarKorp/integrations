@@ -83,18 +83,12 @@ func (k *k8s) walkResources(ctx context.Context, records chan<- *integration.Rec
 				if err != nil {
 					switch classifyListError(ctx, err) {
 					case walkRecord:
-						var (
-							ns    = "_"
-							group = "_"
-						)
+						ns := "_"
 						if k.namespace != "" {
 							ns = k.namespace
 						}
-						if groupVersion.Group != "" {
-							group = groupVersion.Group
-						}
-						p := path.Join("/", ns, group, res.Kind,
-							groupVersion.Version)
+						p := resourcePath(res.Namespaced, ns,
+							groupVersion.WithKind(res.Kind), "")
 						records <- integration.NewError(p, err)
 						return nil
 					case walkSkip:
@@ -106,10 +100,9 @@ func (k *k8s) walkResources(ctx context.Context, records chan<- *integration.Rec
 
 				for _, item := range list.Items {
 					var (
-						gvk   = item.GroupVersionKind()
-						group = "_"
-						name  = item.GetName() + ".yaml"
-						ns    = "_"
+						gvk  = item.GroupVersionKind()
+						name = item.GetName() + ".yaml"
+						ns   = "_"
 					)
 
 					if res.Namespaced {
@@ -120,11 +113,7 @@ func (k *k8s) walkResources(ctx context.Context, records chan<- *integration.Rec
 						continue
 					}
 
-					if gvk.Group != "" {
-						group = gvk.Group
-					}
-
-					p := path.Join("/", ns, group, gvk.Kind, gvk.Version, name)
+					p := resourcePath(res.Namespaced, ns, gvk, name)
 
 					b, err := yaml.Marshal(item.Object)
 					if err != nil {
@@ -151,4 +140,17 @@ func (k *k8s) walkResources(ctx context.Context, records chan<- *integration.Rec
 	}
 
 	return wg.Wait()
+}
+
+func resourcePath(namespaced bool, ns string, gvk schema.GroupVersionKind, name string) string {
+	// kubectl's notation: Pod.v1, Deployment.v1.apps
+	kind := gvk.Kind + "." + gvk.Version
+	if gvk.Group != "" {
+		kind += "." + gvk.Group
+	}
+
+	if !namespaced {
+		return path.Join("/.cluster", kind, name)
+	}
+	return path.Join("/", ns, "resources", kind, name)
 }
