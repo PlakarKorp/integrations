@@ -40,8 +40,8 @@ var ExporterSchema []byte
 type Exporter struct {
 	client *common.Client
 	// disks tracks each disk's restore image or written volume, until the
-	// server (for the root disk) is created from the image, or the volume
-	// (for an attached one) is attached to the server.
+	// server (for the root disk) is created from it, or the volume (for an
+	// attached one) is attached to the server.
 	disks map[string]*diskRestore
 	// attachServerID is the existing Nova server to attach every restored
 	// disk to, or "" to spawn a new one.
@@ -76,10 +76,6 @@ func NewExporter(ctx context.Context, opts *integration.Options, proto string, p
 	attachServerID := suffix
 	if attachServerID == common.SpawnLocation {
 		attachServerID = ""
-	}
-	if cfg.Transfer == common.TransferAttach && attachServerID == "" {
-		// spawnServer boots the new server from a Glance image.
-		return nil, fmt.Errorf("cannot restore a new server via attach, only to an existing one: %s://<server-id>", proto)
 	}
 	clients, err := common.Connect(ctx, cfg)
 	if err != nil {
@@ -194,12 +190,16 @@ loop:
 		return nil
 	}
 
-	server, err := exp.spawnServer(ctx, serverMetadata, root.imageID)
+	server, err := exp.spawnServer(ctx, serverMetadata, root)
 	if err != nil {
 		return err
 	}
-	exp.client.DeleteTempImage(ctx, root.imageID)
-	root.imageID = ""
+	if root.imageID != "" {
+		exp.client.DeleteTempImage(ctx, root.imageID)
+		root.imageID = ""
+	}
+	// The volume is the server's root disk now: not Close's.
+	root.volumeID = ""
 
 	for id, restore := range exp.disks {
 		if id == rootID {
@@ -275,17 +275,17 @@ func (exp *Exporter) handleDisk(ctx context.Context, record *integration.Record,
 
 // writeSource is the volume the disk's restored volume is shaped like, when
 // the disk ends up as a volume that could be written through an attachment:
-// an attached volume's own, or for the root disk restored onto an existing
-// server one sized from the flavor. nil when the disk must go through
-// Glance: the root disk of a server to spawn, which Nova boots from an
-// image, or a disk whose metadata, or whose server's, has not arrived.
+// an attached volume's own, or for the root disk one sized from the flavor.
+// nil when the disk must go through Glance: the root disk of a server to
+// spawn, which boots from an image as the original did unless attach rules
+// Glance out, or a disk whose metadata, or whose server's, has not arrived.
 func (exp *Exporter) writeSource(metadata *common.DiskMetadata, id string, server *common.ServerMetadata) *volumes.Volume {
 	switch {
 	case metadata == nil:
 		return nil
 	case metadata.Origin == common.DiskOriginCinder:
 		return metadata.Volume
-	case metadata.Origin == common.DiskOriginGlance && exp.attachServerID != "":
+	case metadata.Origin == common.DiskOriginGlance && (exp.attachServerID != "" || exp.transfer == common.TransferAttach):
 		return rootVolume(server, id)
 	}
 	return nil
@@ -346,7 +346,10 @@ func (exp *Exporter) rootDisk() (*diskRestore, string, error) {
 	return root, rootID, nil
 }
 
-func (exp *Exporter) spawnServer(ctx context.Context, metadata *common.ServerMetadata, imageID string) (*servers.Server, error) {
+// spawnServer creates the server, booting it from the root disk's restore
+// image, or from its volume if it was written to one. The volume outlives
+// the server, as Nova keeps it by default.
+func (exp *Exporter) spawnServer(ctx context.Context, metadata *common.ServerMetadata, root *diskRestore) (*servers.Server, error) {
 	if metadata.Flavor == nil {
 		return nil, errors.New("server metadata has no flavor")
 	}
@@ -372,15 +375,26 @@ func (exp *Exporter) spawnServer(ctx context.Context, metadata *common.ServerMet
 		name = common.RestorePrefix + metadata.Server.ID
 	}
 
-	return exp.client.CreateServer(ctx, servers.CreateOpts{
+	opts := servers.CreateOpts{
 		Name:             name,
-		ImageRef:         imageID,
+		ImageRef:         root.imageID,
 		FlavorRef:        flavor.ID,
 		AvailabilityZone: metadata.Server.AvailabilityZone,
 		Metadata:         metadata.Server.Metadata,
 		SecurityGroups:   securityGroupNames(metadata.Server.SecurityGroups),
 		Networks:         serverNetworks(resolved),
-	})
+	}
+	if root.volumeID != "" {
+		if err := exp.client.SetVolumeBootable(ctx, root.volumeID); err != nil {
+			return nil, err
+		}
+		opts.BlockDevice = []servers.BlockDevice{{
+			SourceType:      servers.SourceVolume,
+			DestinationType: servers.DestinationVolume,
+			UUID:            root.volumeID,
+		}}
+	}
+	return exp.client.CreateServer(ctx, opts)
 }
 
 // restoreDisk attaches a disk's restored volume to serverID: the volume the
