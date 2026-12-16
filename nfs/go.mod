@@ -3,7 +3,7 @@ module github.com/PlakarKorp/integrations/nfs
 go 1.26.10
 
 require (
-	github.com/PlakarKorp/integration-sdk v1.1.5
+	github.com/PlakarKorp/integration-sdk v1.1.8
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/docker/go-connections v0.6.0
 	github.com/testcontainers/testcontainers-go v0.41.0
