@@ -9,7 +9,7 @@ and appliance exports (NAS).
 
 This integration speaks **NFSv3 directly over ONC-RPC** — it does not rely on a
 kernel mount and needs no root privileges or `mount` capability on the host. It
-uses the [vmware/go-nfs-client](https://github.com/vmware/go-nfs-client) library.
+uses the [PlakarKorp/go-nfs](https://github.com/PlakarKorp/go-nfs) library.
 
 This integration allows:
 
@@ -71,6 +71,7 @@ $ plakar at nfs://nas.example.com/exports/backups backup /home/alice
   presented credentials (e.g. an `*(rw,no_root_squash)`-style export, or a
   matching uid).
 * On restore, only **regular files and directories** are reconstructed. Symlinks,
-  device nodes, sockets and FIFOs are reported as errors, because the NFSv3
-  client library exposes neither `SYMLINK` nor `MKNOD`. File modes are applied at
-  creation time; ownership and timestamps are not restored (no `SETATTR`).
+  device nodes, sockets and FIFOs are reported as errors. File modes are applied
+  at creation time; ownership and timestamps are not restored.
+* A restore never follows a symlink on the server: an entry below one is
+  reported as an error instead.

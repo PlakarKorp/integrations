@@ -14,284 +14,77 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-// Package common holds the NFS-specific plumbing shared by the importer and
-// exporter: parsing the nfs:// location, dialing the MOUNT service, mounting
-// an export and handing back a connected NFSv3 target rooted at that export.
+// Package common holds the NFS plumbing shared by the connectors: parsing the
+// nfs:// location, mounting an export and mapping NFS attributes.
 //
-// The connector speaks NFSv3 directly over ONC-RPC (no kernel mount, no root
-// privileges) using github.com/vmware/go-nfs-client.
+// The connectors speak NFSv3 directly over ONC-RPC (no kernel mount, no root
+// privileges) using github.com/PlakarKorp/go-nfs.
 package common
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
 	"strconv"
 	"strings"
-	"sync"
 
-	"github.com/vmware/go-nfs-client/nfs"
-	"github.com/vmware/go-nfs-client/nfs/rpc"
-	"github.com/vmware/go-nfs-client/nfs/xdr"
+	"github.com/PlakarKorp/go-nfs/nfs3"
+	"github.com/PlakarKorp/go-nfs/rpc"
+	"github.com/PlakarKorp/integration-sdk"
 )
 
-// Conn bundles a mounted NFS export and serializes access to it.
-//
-// The underlying go-nfs-client transport is NOT safe for concurrent RPCs: a
-// request write and its reply read are locked separately, so interleaved calls
-// trip the XID check and corrupt the stream. The lock is therefore held around
-// every call into the client, but never across calls: an open file keeps its
-// own filehandle and offset, so the RPCs of one transfer can interleave with
-// other operations on the same connection. Every NFS access goes through the
-// guarded methods on Conn; callers must not touch the raw target.
-type Conn struct {
-	mu     sync.Mutex
-	mount  *nfs.Mount
-	target *nfs.Target
-	auth   rpc.Auth
-
-	// Export is the server path that was mounted (the export point).
-	Export string
-}
-
-// recoverErr turns a panic from the vendored RPC layer, which panics on
-// truncated or rejected replies, into an error. Defer it in every method that
-// enters the client.
-func recoverErr(err *error) {
-	if r := recover(); r != nil {
-		*err = fmt.Errorf("nfs: malformed server reply: %v", r)
-	}
-}
-
-// Lookup resolves p relative to the export, returning its attributes (nil for
-// the export root, which has no final component) and filehandle.
-func (c *Conn) Lookup(p string) (attr *nfs.Fattr, fh []byte, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	info, fh, err := c.target.Lookup(p)
-	if err != nil {
-		return nil, nil, err
-	}
-	attr, _ = info.(*nfs.Fattr)
-	return attr, fh, nil
-}
-
-// ReadDirPlus lists dir with attributes in a single round-trip.
-func (c *Conn) ReadDirPlus(dir string) (entries []*nfs.EntryPlus, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	return c.target.ReadDirPlus(dir)
-}
-
-// Readlink returns the target of the symlink at p.
-func (c *Conn) Readlink(p string) (link string, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	f, err := c.target.Open(p)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	return f.Readlink()
-}
-
-// Mkdir creates a directory at p with the given permissions.
-func (c *Conn) Mkdir(p string, perm os.FileMode) (err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	_, err = c.target.Mkdir(p, perm)
-	return err
-}
-
-// OpenReader opens the file at p for streaming reads. The connection lock is
-// taken for each RPC only, so an open reader does not hold up other operations.
-func (c *Conn) OpenReader(p string) (rc io.ReadCloser, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	f, err := c.target.Open(p)
-	if err != nil {
-		return nil, err
-	}
-	return &fileReader{conn: c, file: f, r: f}, nil
-}
-
-// OpenReaderRange is like OpenReader but starts at offset and reads at most
-// length bytes. Used for partial (packfile blob) reads.
-func (c *Conn) OpenReaderRange(p string, offset, length int64) (rc io.ReadCloser, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	f, err := c.target.Open(p)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return &fileReader{conn: c, file: f, r: io.LimitReader(f, length)}, nil
-}
-
-// fileReader is an io.ReadCloser over an NFS file that takes the connection
-// lock for each Read and for Close.
-type fileReader struct {
-	conn   *Conn
-	file   *nfs.File
-	r      io.Reader // the file itself, or a limited range of it
-	closed bool
-}
-
-func (fr *fileReader) Read(p []byte) (n int, err error) {
-	fr.conn.mu.Lock()
-	defer fr.conn.mu.Unlock()
-	defer recoverErr(&err)
-	return fr.r.Read(p)
-}
-
-func (fr *fileReader) Close() (err error) {
-	if fr.closed {
-		return nil
-	}
-	fr.closed = true
-	fr.conn.mu.Lock()
-	defer fr.conn.mu.Unlock()
-	defer recoverErr(&err)
-	return fr.file.Close()
-}
-
-// writeChunk bounds how much of the caller's data is written per locked call,
-// so other operations on the connection get a turn during a large transfer.
+// writeChunk is how much of a stream is written at once.
 const writeChunk = 1 << 20
 
-// WriteFile creates the file at p with the given permissions and streams r into
-// it. Reading from r happens without the connection lock, so a slow producer
-// does not hold up other operations on the connection.
-func (c *Conn) WriteFile(p string, perm os.FileMode, r io.Reader) (err error) {
-	f, err := c.createFile(p, perm)
+// Copy writes r to w in writeChunk pieces, whatever the sizes r is read in:
+// each write is at least one WRITE call, and the SDK hands a payload over a
+// few hundred KiB at a time.
+func Copy(w io.Writer, r io.Reader) error {
+	bw := bufio.NewWriterSize(w, writeChunk)
+	if _, err := io.Copy(bw, r); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+// WriteFile creates name with perm, truncating it if it is there, and
+// streams r into it.
+func WriteFile(ctx context.Context, fsys *nfs3.FS, name string, perm fs.FileMode, r io.Reader) error {
+	f, err := fsys.OpenFile(ctx, name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
 		return err
 	}
-
-	buf := make([]byte, writeChunk)
-	for {
-		n, rerr := io.ReadFull(r, buf)
-		if n > 0 {
-			if werr := c.writeLocked(f, buf[:n]); werr != nil {
-				_ = c.closeLocked(f)
-				return werr
-			}
-		}
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-			break
-		}
-		if rerr != nil {
-			_ = c.closeLocked(f)
-			return rerr
-		}
+	if err := Copy(f, r); err != nil {
+		_ = f.Close()
+		return err
 	}
-	return c.closeLocked(f)
-}
-
-func (c *Conn) createFile(p string, perm os.FileMode) (f *nfs.File, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	// OpenFile does not truncate: a shorter file would keep the old tail.
-	if _, _, lerr := c.target.Lookup(p); lerr == nil {
-		if err := c.target.Remove(p); err != nil {
-			return nil, err
-		}
-	}
-	return c.target.OpenFile(p, perm)
-}
-
-func (c *Conn) writeLocked(f *nfs.File, p []byte) (err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	_, err = f.Write(p)
-	return err
-}
-
-func (c *Conn) closeLocked(f *nfs.File) (err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
 	return f.Close()
 }
 
-// nfsProc3Rename is NFSv3's RENAME procedure number (RFC 1813 §3.3.14).
-// go-nfs-client doesn't implement it, so Rename builds and dispatches the RPC
-// by hand, reusing the library's exported transport (Target.Call) and XDR
-// types: there is no unexported piece that needs forking the module for.
-const nfsProc3Rename = 14
-
-type rename3Args struct {
-	rpc.Header
-	From nfs.Diropargs3
-	To   nfs.Diropargs3
-}
-
-// Rename renames oldPath to newPath, both resolved relative to the export.
-// Callers use this to make writes atomic: write to a temp name, then Rename
-// into place, so a reader never observes a partially written file.
-func (c *Conn) Rename(oldPath, newPath string) (err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-
-	oldDir, oldName := path.Split(oldPath)
-	newDir, newName := path.Split(newPath)
-
-	_, fromFH, err := c.target.Lookup(oldDir)
-	if err != nil {
-		return fmt.Errorf("lookup %q: %w", oldDir, err)
-	}
-	_, toFH, err := c.target.Lookup(newDir)
-	if err != nil {
-		return fmt.Errorf("lookup %q: %w", newDir, err)
-	}
-
-	res, err := c.target.Call(&rename3Args{
-		Header: rpc.Header{
-			Rpcvers: 2,
-			Prog:    nfs.Nfs3Prog,
-			Vers:    nfs.Nfs3Vers,
-			Proc:    nfsProc3Rename,
-			Cred:    c.auth,
-			Verf:    rpc.AuthNull,
-		},
-		From: nfs.Diropargs3{FH: fromFH, Filename: oldName},
-		To:   nfs.Diropargs3{FH: toFH, Filename: newName},
-	})
-	if err != nil {
-		return err
-	}
-
-	// RENAME3res carries wcc_data for both directories on success; neither
-	// caller here needs it, so it's left undecoded (same as this library's
-	// own Remove/RmDir, which discard it too).
-	status, err := xdr.ReadUint32(res)
-	if err != nil {
-		return err
-	}
-	return nfs.NFS3Error(status)
-}
-
-// Remove deletes the file at p.
-func (c *Conn) Remove(p string) (err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&err)
-	return c.target.Remove(p)
+// FileInfo maps the attributes of an NFS file into an integration.FileInfo.
+//
+// dev is the export-wide device id (fsid); ino, uid, gid and nlink come
+// straight off the wire so Plakar can dedup, attribute ownership and detect
+// hardlinks.
+func FileInfo(fi *nfs3.FileInfo) integration.FileInfo {
+	attr := &fi.Attr
+	return integration.NewFileInfo(
+		fi.Name(),
+		fi.Size(),
+		fi.Mode(),
+		fi.ModTime(),
+		uint64(attr.Fsid),
+		uint64(attr.Fileid),
+		uint64(attr.Uid),
+		uint64(attr.Gid),
+		uint16(attr.Nlink),
+	)
 }
 
 // Config is the parsed, normalized form of a connector configuration map.
@@ -327,10 +120,9 @@ type Config struct {
 // the mountpoint as its own field instead of burying it in the location URL;
 // when it is set the location may be a bare nfs://<host>.
 //
-// A port in the location or a "port" parameter is rejected: the client always
-// goes through the portmapper on port 111 and dials the ports it returns, so
-// a user-supplied port could not be honored and used to fail at dial time
-// with a confusing error.
+// A port in the location or a "port" parameter is rejected: the connectors
+// always go through the portmapper on port 111 and dial the ports it returns,
+// so a user-supplied port would be silently ignored.
 func ParseConfig(config map[string]string) (*Config, error) {
 	target := config["location"]
 	if target == "" {
@@ -392,57 +184,20 @@ func (c *Config) Origin() string {
 	return c.Host
 }
 
-// auth builds the AUTH_UNIX credential presented to the server.
-func (c *Config) auth() rpc.Auth {
+// Connect mounts the export. The caller owns the returned file system and
+// must Close it.
+func Connect(ctx context.Context, cfg *Config) (*nfs3.FS, error) {
 	hostname, _ := os.Hostname()
-	return rpc.NewAuthUnix(hostname, c.UID, c.GID).Auth()
-}
-
-// Connect dials the MOUNT service, mounts the export and returns a target
-// rooted at it. The caller owns the returned Conn and must Close it.
-//
-// The address handed to the client is the bare host: go-nfs-client appends
-// ":111" itself to reach the portmapper, so a host:port here would produce
-// host:port:111 and never dial.
-func Connect(cfg *Config) (*Conn, error) {
-	addr := cfg.Host
-
-	mount, err := nfs.DialMount(addr)
+	fsys, err := nfs3.Mount(ctx, cfg.Host, cfg.Export, &nfs3.Options{
+		Auth: &rpc.AuthSys{MachineName: hostname, UID: cfg.UID, GID: cfg.GID},
+		// Servers exporting with "secure" only accept a reserved source
+		// port, which takes root to bind.
+		ReservedPort: os.Geteuid() == 0,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("dial mount %s: %w", addr, err)
+		return nil, fmt.Errorf("nfs %s: %w", cfg.Host, err)
 	}
-
-	target, err := mount.Mount(cfg.Export, cfg.auth())
-	if err != nil {
-		_ = mount.Close()
-		return nil, fmt.Errorf("mount export %q on %s: %w", cfg.Export, addr, err)
-	}
-
-	return &Conn{
-		mount:  mount,
-		target: target,
-		auth:   cfg.auth(),
-		Export: cfg.Export,
-	}, nil
-}
-
-// Close unmounts the export and tears down the connection.
-func (c *Conn) Close() (first error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer recoverErr(&first)
-	if c.target != nil {
-		if err := c.target.Close(); err != nil {
-			first = err
-		}
-	}
-	if c.mount != nil {
-		_ = c.mount.Unmount()
-		if err := c.mount.Close(); err != nil && first == nil {
-			first = err
-		}
-	}
-	return first
+	return fsys, nil
 }
 
 // cleanAbs normalizes p to a cleaned absolute path ("/" for empty input). All
