@@ -458,3 +458,34 @@ func TestNewData(t *testing.T) {
 		require.NotZero(t, k.Flags()&location.FLAG_WALKDIRORDER)
 	})
 }
+
+// Without CHOWN the in-pod exporter must not chown: it would try as root,
+// fail, and abort the restore on the first directory.
+func TestExporterConfigSkipOwnership(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		fsAccess string
+		want     bool
+	}{
+		{"default", true},
+		{"read", true},
+		{"full", false},
+	} {
+		t.Run(tt.fsAccess, func(t *testing.T) {
+			t.Parallel()
+
+			exp, err := NewExporter(t.Context(), &integration.Options{}, "k8s+pvc", map[string]string{
+				"location":   "k8s+pvc://cluster.example/ns/data",
+				"kubeconfig": testKubeconf,
+				"fs_access":  tt.fsAccess,
+			})
+			require.NoError(t, err)
+			k := exp.(*k8s)
+
+			_, skipped := k.exporterConfig("fs", fsPath)["skip_ownership"]
+			require.Equal(t, tt.want, skipped)
+			require.NotContains(t, k.exporterConfig("block", blockPath), "skip_ownership")
+		})
+	}
+}
