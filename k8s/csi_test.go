@@ -804,3 +804,59 @@ func TestFsServer(t *testing.T) {
 		require.Equal(t, &corev1.Affinity{NodeAffinity: k.nodeAffinity}, list.Items[0].Spec.Affinity)
 	})
 }
+
+// The kubelet pod runs as root when it is granted capabilities, which only
+// root holds, and under the configured service account so that an admission
+// policy can allow it.
+func TestFsServerPodSecurity(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		fsAccess string
+		sa       string
+		root     bool
+	}{
+		{"default", "", false},
+		{"read", "", true},
+		{"full", "plakar-fs", true},
+	} {
+		t.Run(tt.fsAccess, func(t *testing.T) {
+			t.Parallel()
+
+			exp, err := NewExporter(t.Context(), nil, "k8s+pvc", map[string]string{
+				"location":        "k8s+pvc://cluster.example/ns/data",
+				"kubeconfig":      testKubeconf,
+				"fs_access":       tt.fsAccess,
+				"service_account": tt.sa,
+			})
+			require.NoError(t, err)
+			k := exp.(*k8s)
+
+			cs := k8sfake.NewSimpleClientset()
+			var created *corev1.Pod
+			cs.PrependReactor("create", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				created = a.(clienttesting.CreateAction).GetObject().(*corev1.Pod)
+				return true, nil, errors.New("stop")
+			})
+			k.clientset = cs
+
+			pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "ns"}}
+			_, err = k.fsServer(t.Context(), "restore", "ns", pvc, false)
+			require.Error(t, err)
+			require.NotNil(t, created)
+
+			require.Equal(t, tt.sa, created.Spec.ServiceAccountName)
+			require.False(t, *created.Spec.AutomountServiceAccountToken)
+
+			sc := created.Spec.Containers[0].SecurityContext
+			require.Equal(t, []corev1.Capability{"ALL"}, sc.Capabilities.Drop)
+			if tt.root {
+				require.Equal(t, int64(0), *sc.RunAsUser)
+				require.Equal(t, int64(0), *sc.RunAsGroup)
+			} else {
+				require.Nil(t, sc.RunAsUser)
+				require.Nil(t, sc.RunAsGroup)
+			}
+		})
+	}
+}

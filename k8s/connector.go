@@ -61,6 +61,7 @@ type k8s struct {
 	volumeSnapshotClass string
 	kubeletImage        string
 	kubeletCapas        []corev1.Capability
+	serviceAccount      string
 	nodeAffinity        *corev1.NodeAffinity
 
 	restoreFilters       Filters
@@ -346,6 +347,7 @@ func New(
 		csi:                  csi,
 		kubeletImage:         kubeletImage,
 		kubeletCapas:         capas,
+		serviceAccount:       params["service_account"],
 		nodeAffinity:         nodeAffinity,
 
 		remapped:     make(map[remapKey]string),

@@ -398,6 +398,14 @@ func (k *k8s) fsServer(ctx context.Context, op, ns string, pvc *corev1.Persisten
 		}}
 	}
 
+	if len(k.kubeletCapas) > 0 {
+		// The capabilities only apply to root.  Asking for root
+		// explicitly makes an admission policy that would assign
+		// another UID reject the pod rather than run it without them.
+		container.SecurityContext.RunAsUser = new(int64(0))
+		container.SecurityContext.RunAsGroup = new(int64(0))
+	}
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: "plakar-" + op + "-",
@@ -421,6 +429,10 @@ func (k *k8s) fsServer(ctx context.Context, op, ns string, pvc *corev1.Persisten
 			// this pod at all, it's there just to serve
 			// grpc and read volumes.
 			AutomountServiceAccountToken: new(false),
+
+			// only there to be allowed root and capabilities by an
+			// admission policy.
+			ServiceAccountName: k.serviceAccount,
 
 			// a restart is never useful: the new instance
 			// generates a fresh keypair, so the fingerprint we
