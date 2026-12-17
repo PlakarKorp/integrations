@@ -19,6 +19,7 @@ or without.
   - `default` grants no extra capabilities
   - `read` adds `DAC_READ_SEARCH`
   - `full` adds `DAC_OVERRIDE`, `CHOWN`, `FOWNER` and `FSETID`
+  - Restores without `full` do not restore file ownership.
 - `node_affinity`: optional, used only for PVC and VM disk backups and restores.  Node affinity of the kubelet pod, written as the YAML or JSON body of a pod's `spec.affinity.nodeAffinity`.
 - `labels`: optional, used only for `k8s:` backups.  Limits the manifests, and the PVCs and VMs whose data is backed up, to the ones matching the given labels.
 - `volume_snapshot_class`: the volume snapshot class to use for CSI-based PVC backups.  Required for `k8s+csi:`, and for `k8s:` unless `data` or `csi` is `false`.
