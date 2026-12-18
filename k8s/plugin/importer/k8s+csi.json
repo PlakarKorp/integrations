@@ -38,6 +38,10 @@
       ],
       "default": "read",
       "description": "Optional file access capabilities granted to the pod: default to not gain extra capabilities, read to only gain read capabilities, or full to gain write capabilities as well."
+    },
+    "service_account": {
+      "type": "string",
+      "description": "Optional service account the pod runs as, in the namespace of the PVC. Its token is not mounted: it only serves as the subject of an admission policy allowing root and the capabilities of fs_access."
     }
   }
 }
