@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"testing"
 	"time"
@@ -34,12 +35,20 @@ import (
 
 func connectCloud(t *testing.T, cloud *keystonetest.Cloud) *Client {
 	t.Helper()
-	cfg, err := ParseConnectorConfig(map[string]string{
+	return connectCloudWith(t, cloud, nil)
+}
+
+// connectCloudWith is connectCloud with extra connector options.
+func connectCloudWith(t *testing.T, cloud *keystonetest.Cloud, extra map[string]string) *Client {
+	t.Helper()
+	params := map[string]string{
 		"openstack_auth_url":                      cloud.AuthURL,
 		"openstack_application_credential_id":     "id",
 		"openstack_application_credential_secret": "secret",
 		"openstack_region":                        keystonetest.Region,
-	})
+	}
+	maps.Copy(params, extra)
+	cfg, err := ParseConnectorConfig(params)
 	require.NoError(t, err)
 	clients, err := Connect(t.Context(), cfg)
 	require.NoError(t, err)
@@ -423,6 +432,61 @@ func TestUploadTempImageSetsProperties(t *testing.T) {
 			assert.Equal(t, tt.properties, uploads[0].Properties)
 		})
 	}
+}
+
+// Every resource a backup or a restore creates and deletes again carries the
+// openstack_temporary_metadata pair, so billing can leave it out. The pair is
+// split at its first "=", and properties of our own are kept alongside it. A
+// restored volume is the user's to keep, and carries none.
+func TestTemporaryResourcesCarryTempMetadata(t *testing.T) {
+	cloud := keystonetest.NewCloud(t, "vol-1")
+	client := connectCloudWith(t, cloud, map[string]string{"openstack_temporary_metadata": "billing=exempt=yes"})
+	tag := map[string]string{"billing": "exempt=yes"}
+
+	var backup, restore Cleanup
+	defer backup.Run(t.Context())
+	defer restore.Run(t.Context())
+	snap, err := client.SnapshotVolume(t.Context(), "vol-1", &backup)
+	require.NoError(t, err)
+	tmp, err := client.CreateVolumeFromSnapshot(t.Context(), snap, &backup)
+	require.NoError(t, err)
+	backupImg, err := client.UploadVolumeImage(t.Context(), tmp, &backup)
+	require.NoError(t, err)
+
+	restoreImg, err := client.UploadTempImage(t.Context(), "restore-image", bytes.NewReader([]byte("data")), "qcow2", map[string]string{"cinder_encryption_key_id": "key-1"})
+	require.NoError(t, err)
+	defer client.DeleteTempImage(t.Context(), restoreImg.ID)
+	staging, err := client.CreateTempVolumeFromImage(t.Context(), restoreImg.ID, volumes.CreateOpts{Size: 1, Metadata: map[string]string{"k": "v"}}, &restore)
+	require.NoError(t, err)
+	restored, err := client.CreateVolumeFromImage(t.Context(), restoreImg.ID, &volumes.Volume{ID: "src-1", Size: 1, Metadata: map[string]string{"k": "v"}})
+	require.NoError(t, err)
+	defer client.DeleteTempVolume(t.Context(), restored.ID)
+
+	assert.Equal(t, tag, cloud.Metadata(snap.ID), "snapshot")
+	assert.Equal(t, tag, cloud.Metadata(tmp.ID), "temporary volume")
+	assert.Equal(t, map[string]string{"billing": "exempt=yes", "plakar_backup": "true"}, cloud.Metadata(backupImg.ID), "backup image")
+	assert.Equal(t, map[string]string{"billing": "exempt=yes", "cinder_encryption_key_id": "key-1"}, cloud.Metadata(restoreImg.ID), "restore image")
+	assert.Equal(t, map[string]string{"billing": "exempt=yes", "k": "v"}, cloud.Metadata(staging.ID), "staging volume")
+	assert.Equal(t, map[string]string{"k": "v"}, cloud.Metadata(restored.ID), "restored volume")
+}
+
+// Without openstack_temporary_metadata, nothing is added.
+func TestTemporaryResourcesWithoutTempMetadata(t *testing.T) {
+	cloud := keystonetest.NewCloud(t, "vol-1")
+	client := connectCloud(t, cloud)
+
+	var cleanup Cleanup
+	defer cleanup.Run(t.Context())
+	snap, err := client.SnapshotVolume(t.Context(), "vol-1", &cleanup)
+	require.NoError(t, err)
+	tmp, err := client.CreateVolumeFromSnapshot(t.Context(), snap, &cleanup)
+	require.NoError(t, err)
+	img, err := client.UploadVolumeImage(t.Context(), tmp, &cleanup)
+	require.NoError(t, err)
+
+	assert.Empty(t, cloud.Metadata(snap.ID))
+	assert.Empty(t, cloud.Metadata(tmp.ID))
+	assert.Equal(t, map[string]string{"plakar_backup": "true"}, cloud.Metadata(img.ID))
 }
 
 func TestRequiredSizeGiB(t *testing.T) {

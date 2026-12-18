@@ -68,6 +68,23 @@ func TestParseConfigTransfer(t *testing.T) {
 	}
 }
 
+// openstack_temporary_metadata is a key=value pair with a non-empty key.
+func TestParseConfigTempMetadataNeedsKeyValue(t *testing.T) {
+	for _, value := range []string{"billing", "=exempt"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := ParseConnectorConfig(map[string]string{
+				"openstack_auth_url":                      "http://keystone/v3/",
+				"openstack_application_credential_id":     "id",
+				"openstack_application_credential_secret": "secret",
+				"openstack_region":                        "RegionOne",
+				"openstack_temporary_metadata":            value,
+			})
+			require.ErrorIs(t, err, ErrBadTempMeta)
+			assert.ErrorContains(t, err, value)
+		})
+	}
+}
+
 func TestParseConnectorConfigNeedsOneRegion(t *testing.T) {
 	tests := []struct {
 		name   string

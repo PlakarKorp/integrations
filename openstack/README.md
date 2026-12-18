@@ -128,7 +128,8 @@ not; plakar deduplicates the empty parts.
 
 Stopping plakar with Ctrl-C or SIGTERM kills the plugin before it can clean
 up. The snapshot, the temporary volume and the image are then left behind:
-look for `plakar-backup-*` snapshots and `plakar-tmp-*` volumes and images.
+look for `plakar-backup-*` snapshots and `plakar-tmp-*` volumes and images, or
+for the `openstack_temporary_metadata` pair if set.
 
 Each resource plakar creates is logged as `openstack: created <kind> id="…"
 name="…"`, followed by what it was made from:
@@ -180,6 +181,7 @@ The authentication keys of the inventory, plus:
 | `location` | `openstack-block://<volume-id>` |
 | `openstack_region` | The volume's region. Exactly one is required. |
 | `openstack_snapshot` | `true` (default) backs up a clone of a snapshot; `false` reads the volume in place (see above). |
+| `openstack_temporary_metadata` | Optional `key=value`, set as metadata on every resource the connector creates and deletes again, so billing can leave them out. |
 
 The credential needs Cinder snapshot, volume and upload-to-image rights, and
 Glance download and delete rights, on the volume's project. To read from a
@@ -228,6 +230,7 @@ The authentication keys of the inventory, plus:
 |-----|-------------|
 | `location` | `openstack-block://` or `openstack-block://spawn`, both restoring into a new, detached volume. Naming an existing volume or server is not supported yet. |
 | `openstack_region` | The region to restore into. Exactly one is required. |
+| `openstack_temporary_metadata` | Optional `key=value`, set as metadata on every resource the connector creates and deletes again, so billing can leave them out. |
 
 The credential needs Glance image create, upload and delete rights, and Cinder
 volume create and delete rights, on the target project.
@@ -274,6 +277,7 @@ The authentication keys of the inventory, plus:
 |-----|-------------|
 | `location` | `openstack-instance://<server-id>` |
 | `openstack_region` | The server's region. Exactly one is required. |
+| `openstack_temporary_metadata` | Optional `key=value`, set as metadata on every resource the connector creates and deletes again, so billing can leave them out. |
 
 The credential needs Nova server read and snapshot rights, Glance image
 download and delete rights, Neutron network read rights, and the Cinder and
@@ -323,6 +327,7 @@ The authentication keys of the inventory, plus:
 |-----|-------------|
 | `location` | `openstack-instance://` or `openstack-instance://spawn` to restore into a new server, or `openstack-instance://<server-id>` to attach every restored disk to that existing server. |
 | `openstack_region` | The region to restore into. Exactly one is required. |
+| `openstack_temporary_metadata` | Optional `key=value`, set as metadata on every resource the connector creates and deletes again, so billing can leave them out. |
 
 Spawn mode needs Nova server create and volume-attach rights, Glance image
 create, upload and delete rights, Neutron network read rights, and the Cinder

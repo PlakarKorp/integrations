@@ -19,6 +19,7 @@ var (
 	ErrMissingRegion  = errors.New("openstack_region is required")
 	ErrManyRegions    = errors.New("openstack_region: bad value: a connector takes a single region")
 	ErrBadTransfer    = errors.New(`openstack_transfer: bad value: one of "auto", "attach" or "glance"`)
+	ErrBadTempMeta    = errors.New("openstack_temporary_metadata: bad value: want key=value")
 )
 
 // Transfer is how a connector moves a disk's bytes between Cinder and
@@ -44,6 +45,9 @@ type Config struct {
 	// Transfer is how the connectors move disks; the inventory moves none
 	// and ignores it.
 	Transfer Transfer
+	// tempMetadata is set on every resource a connector creates and deletes
+	// again, so billing can tell them from the project's own.
+	tempMetadata map[string]string
 }
 
 func ParseConfig(params map[string]string) (*Config, error) {
@@ -55,14 +59,19 @@ func ParseConfig(params map[string]string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	tempMetadata, err := parseTempMetadata(params["openstack_temporary_metadata"])
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &Config{
 		auth: gophercloud.AuthOptions{
 			IdentityEndpoint: authURL,
 			AllowReauth:      true,
 		},
-		regions:  paramList(params, "openstack_region"),
-		Transfer: transfer,
+		regions:      paramList(params, "openstack_region"),
+		Transfer:     transfer,
+		tempMetadata: tempMetadata,
 	}
 
 	appCredID := params["openstack_application_credential_id"]
@@ -136,6 +145,19 @@ func parseTransfer(value string) (Transfer, error) {
 	default:
 		return "", fmt.Errorf("%w, not %q", ErrBadTransfer, value)
 	}
+}
+
+// parseTempMetadata splits the option at its first "=": the value may hold
+// more of them. Unset is none.
+func parseTempMetadata(value string) (map[string]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	key, val, ok := strings.Cut(value, "=")
+	if !ok || key == "" {
+		return nil, fmt.Errorf("%w, not %q", ErrBadTempMeta, value)
+	}
+	return map[string]string{key: val}, nil
 }
 
 func paramList(params map[string]string, key string) []string {

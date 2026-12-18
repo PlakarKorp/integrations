@@ -43,6 +43,9 @@ func TestExporterSchemaAccepts(t *testing.T) {
 			edit: map[string]string{"openstack_username": "trustee", "openstack_password": "pass", "openstack_trust_id": "t1"},
 			drop: []string{"openstack_application_credential_id", "openstack_application_credential_secret"},
 		},
+		{name: "temporary metadata", edit: map[string]string{"openstack_temporary_metadata": "billing=exempt"}},
+		{name: "temporary metadata, empty value", edit: map[string]string{"openstack_temporary_metadata": "billing="}},
+		{name: "temporary metadata, = in value", edit: map[string]string{"openstack_temporary_metadata": "billing=a=b"}},
 		{name: "existing server", edit: map[string]string{"location": "openstack-instance://server-1"}},
 	}
 	for _, tt := range tests {
@@ -73,6 +76,8 @@ func TestExporterSchemaRejects(t *testing.T) {
 		{name: "blank region", edit: map[string]string{"openstack_region": " "}},
 		{name: "two regions", edit: map[string]string{"openstack_region": "RegionOne,RegionTwo"}},
 		{name: "empty credential secret", edit: map[string]string{"openstack_application_credential_secret": ""}},
+		{name: "temporary metadata, no =", edit: map[string]string{"openstack_temporary_metadata": "billing"}},
+		{name: "temporary metadata, no key", edit: map[string]string{"openstack_temporary_metadata": "=exempt"}},
 		{
 			name: "trust with project id",
 			edit: map[string]string{"openstack_username": "trustee", "openstack_password": "pass", "openstack_trust_id": "t1", "openstack_project_id": "p1"},
