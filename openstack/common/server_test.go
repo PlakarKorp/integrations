@@ -17,6 +17,7 @@
 package common
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -124,6 +125,31 @@ func TestCreateServerImage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "image-1", img.ID)
 	assert.Regexp(t, `openstack: created image id="image-1" name="plakar-backup-server-1-\d+" server_id="server-1"`, logs.String())
+}
+
+// The server image a VM backup makes carries openstack_temporary_metadata.
+func TestCreateServerImageCarriesTempMetadata(t *testing.T) {
+	cloud := keystonetest.NewCloud(t)
+	var body struct {
+		CreateImage struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"createImage"`
+	}
+	cloud.Overrule("POST /compute/servers/{id}/action", func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Openstack-Nova-Api-Version", "2.90")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"image_id":"image-1"}`))
+	})
+	cloud.SeedImage("image-1")
+	client := connectCloudWith(t, cloud, map[string]string{"openstack_temporary_metadata": "billing=exempt"})
+
+	server := &servers.Server{ID: "server-1", Image: map[string]any{"id": "orig-image"}}
+	var cleanup Cleanup
+	_, err := client.CreateServerImage(t.Context(), server, &cleanup)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"billing": "exempt"}, body.CreateImage.Metadata)
 }
 
 func TestCreateServerImageRefusesBootFromVolume(t *testing.T) {

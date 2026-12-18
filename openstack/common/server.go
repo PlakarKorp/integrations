@@ -136,7 +136,8 @@ func (c *Client) CreateServerImage(ctx context.Context, server *servers.Server, 
 
 	name := fmt.Sprintf("%s%s-%d", backupPrefix, server.ID, time.Now().UTC().UnixNano())
 	imageID, err := servers.CreateImage(ctx, nova, server.ID, servers.CreateImageOpts{
-		Name: name,
+		Name:     name,
+		Metadata: c.withTempMetadata(nil),
 	}).ExtractImageID()
 	if err != nil {
 		return nil, fmt.Errorf("snapshot server %q: %w", server.ID, err)

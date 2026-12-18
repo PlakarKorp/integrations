@@ -46,6 +46,8 @@ type Client struct {
 	provider *gophercloud.ProviderClient
 	endpoint gophercloud.EndpointOpts
 	scope    Scope
+	// tempMetadata is Config's, for withTempMetadata.
+	tempMetadata map[string]string
 }
 
 // Connect authenticates once and returns one client per region: the
@@ -79,9 +81,10 @@ func Connect(ctx context.Context, cfg *Config) ([]*Client, error) {
 	clients := make([]*Client, 0, len(regions))
 	for _, region := range regions {
 		clients = append(clients, &Client{
-			provider: provider,
-			endpoint: gophercloud.EndpointOpts{Region: region},
-			scope:    Scope{AuthURL: cfg.auth.IdentityEndpoint, ProjectID: project, Region: region},
+			provider:     provider,
+			endpoint:     gophercloud.EndpointOpts{Region: region},
+			scope:        Scope{AuthURL: cfg.auth.IdentityEndpoint, ProjectID: project, Region: region},
+			tempMetadata: cfg.tempMetadata,
 		})
 	}
 	return clients, nil

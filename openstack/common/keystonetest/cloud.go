@@ -181,6 +181,9 @@ type resource struct {
 	// imageMetadata is a volume's image metadata, set through
 	// os-set_image_metadata.
 	imageMetadata map[string]string
+	// metadata is a volume's or snapshot's metadata, or the properties of an
+	// image created through Glance, as given on create.
+	metadata map[string]string
 }
 
 // Encrypt marks an existing volume as being of an encrypted type.
@@ -262,7 +265,7 @@ func NewCloud(t *testing.T, volumes ...string) *Cloud {
 		case body.Volume.ImageID != "":
 			id, ok = c.createFromImage(body.Volume.VolumeRequest)
 		case body.Volume.SnapshotID != "":
-			id, ok = c.create("volume", "tmp", body.Volume.SnapshotID)
+			id, ok = c.create("volume", "tmp", body.Volume.SnapshotID, body.Volume.Metadata)
 		default:
 			id, ok = c.createBlank(body.Volume.VolumeRequest), true
 		}
@@ -305,7 +308,7 @@ func NewCloud(t *testing.T, volumes ...string) *Cloud {
 				c.reply(w, http.StatusBadRequest, nil)
 				return
 			}
-			id, ok := c.create("image", "image", r.PathValue("id"))
+			id, ok := c.create("image", "image", r.PathValue("id"), nil)
 			if !ok {
 				c.unexpected(w, r)
 				return
@@ -320,11 +323,12 @@ func NewCloud(t *testing.T, volumes ...string) *Cloud {
 	mux.HandleFunc("POST "+block+"/snapshots", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Snapshot struct {
-				VolumeID string `json:"volume_id"`
+				VolumeID string            `json:"volume_id"`
+				Metadata map[string]string `json:"metadata"`
 			} `json:"snapshot"`
 		}
 		c.decode(r, &body)
-		id, ok := c.create("snapshot", "snapshot", body.Snapshot.VolumeID)
+		id, ok := c.create("snapshot", "snapshot", body.Snapshot.VolumeID, body.Snapshot.Metadata)
 		if !ok {
 			c.unexpected(w, r)
 			return
@@ -596,7 +600,7 @@ func (c *Cloud) createImage(u Upload) string {
 	defer c.mu.Unlock()
 	c.next++
 	id := fmt.Sprintf("image-%d", c.next)
-	c.resources[id] = &resource{kind: "image", ours: true, queued: true, format: u.DiskFormat}
+	c.resources[id] = &resource{kind: "image", ours: true, queued: true, format: u.DiskFormat, metadata: u.Properties}
 	u.ID = id
 	c.uploads = append(c.uploads, u)
 	return id
@@ -697,6 +701,23 @@ func (c *Cloud) ImageMetadata(id string) map[string]string {
 	return nil
 }
 
+// Metadata returns what a client reading resource id sees of its metadata: a
+// volume's or snapshot's metadata, or an image's properties. An image Cinder
+// uploaded a volume to has that volume's image metadata, as Cinder copies it.
+func (c *Cloud) Metadata(id string) map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	res, ok := c.resources[id]
+	switch {
+	case !ok:
+		return nil
+	case res.fromCinder:
+		return maps.Clone(c.resources[res.source].imageMetadata)
+	default:
+		return maps.Clone(res.metadata)
+	}
+}
+
 // isEncryptedChain reports whether id, or whatever it was ultimately
 // snapshotted or uploaded from, is marked encrypted: real Cinder volumes and
 // images created along that chain inherit the source's encrypted type.
@@ -731,7 +752,7 @@ func (c *Cloud) createFromImage(req VolumeRequest) (string, bool) {
 	}
 	c.next++
 	id := fmt.Sprintf("restored-%d", c.next)
-	r := &resource{kind: "volume", ours: true, source: req.ImageID, creating: c.CreatingPolls}
+	r := &resource{kind: "volume", ours: true, source: req.ImageID, creating: c.CreatingPolls, metadata: req.Metadata}
 	if c.VolumeErrors > 0 {
 		c.VolumeErrors--
 		r.final = "error"
@@ -748,7 +769,7 @@ func (c *Cloud) createBlank(req VolumeRequest) string {
 	defer c.mu.Unlock()
 	c.next++
 	id := fmt.Sprintf("restored-%d", c.next)
-	r := &resource{kind: "volume", ours: true, blank: true, creating: c.CreatingPolls}
+	r := &resource{kind: "volume", ours: true, blank: true, creating: c.CreatingPolls, metadata: req.Metadata}
 	if c.VolumeErrors > 0 {
 		c.VolumeErrors--
 		r.final = "error"
@@ -758,7 +779,7 @@ func (c *Cloud) createBlank(req VolumeRequest) string {
 	return id
 }
 
-func (c *Cloud) create(kind, prefix, source string) (string, bool) {
+func (c *Cloud) create(kind, prefix, source string, metadata map[string]string) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if src, ok := c.resources[source]; !ok || src.deleted {
@@ -766,7 +787,7 @@ func (c *Cloud) create(kind, prefix, source string) (string, bool) {
 	}
 	c.next++
 	id := fmt.Sprintf("%s-%d", prefix, c.next)
-	r := &resource{kind: kind, ours: true, source: source}
+	r := &resource{kind: kind, ours: true, source: source, metadata: metadata}
 	switch kind {
 	case "image":
 		c.resources[source].uploading = c.UploadingPolls
