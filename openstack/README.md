@@ -318,8 +318,11 @@ from a block device is, a new volume is attached to that server, the disk
 written to it and the volume detached, then attached to the restored server;
 nothing goes through Glance. Otherwise, or when the attach fails, the disk is
 uploaded to a temporary Glance image, in the format the backup recorded, and
-the volume created from it. The root disk of a server to spawn always goes
-through Glance, as Nova boots the server from an image. Each restore image
+the volume created from it. The root disk of a server to spawn goes
+through Glance, and the server boots from the image, as the original did. With
+`openstack_transfer` set to `attach`, it is written to a volume like the others
+instead, sized from the backed-up flavor's disk, and the server boots from that
+volume, which stays when the server is deleted. Each restore image
 is deleted once the server or the volume is created from it; when the
 exporter closes because a later step failed, the images left, and the
 volumes written but not yet attached, are deleted.
@@ -332,7 +335,7 @@ The authentication keys of the inventory, plus:
 |-----|-------------|
 | `location` | `openstack-instance://` or `openstack-instance://spawn` to restore into a new server, or `openstack-instance://<server-id>` to attach every restored disk to that existing server. |
 | `openstack_region` | The region to restore into. Exactly one is required. |
-| `openstack_transfer` | `auto` (default) writes disks through the host when it can, else through Glance; `attach` writes them through the host or fails, and needs an existing server, as a spawned server boots from an image; `glance` always goes through Glance. |
+| `openstack_transfer` | `auto` (default) writes disks through the host when it can, else through Glance; `attach` writes them through the host or fails, and boots a new server from its root volume; `glance` always goes through Glance. |
 
 Spawn mode needs Nova server create and volume-attach rights, Glance image
 create, upload and delete rights, Neutron network read rights, and the Cinder

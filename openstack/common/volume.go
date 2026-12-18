@@ -583,6 +583,20 @@ func (c *Client) DeleteTempVolume(ctx context.Context, volumeID string) {
 	(&Cleanup{block: block, volumeID: volumeID}).Run(ctx)
 }
 
+// SetVolumeBootable marks a volume bootable, which Nova requires to boot a
+// server from it. Cinder does it itself only for a volume created from an
+// image.
+func (c *Client) SetVolumeBootable(ctx context.Context, volumeID string) error {
+	block, err := c.cinder()
+	if err != nil {
+		return err
+	}
+	if err := volumes.SetBootable(ctx, block, volumeID, volumes.BootableOpts{Bootable: true}).ExtractErr(); err != nil {
+		return fmt.Errorf("set volume %q bootable: %w", volumeID, err)
+	}
+	return nil
+}
+
 // createVolume creates a volume from opts. It raises an image-backed
 // volume's size when the image requires more space. A volume that does not
 // become available is deleted, and one in "error" is created again.

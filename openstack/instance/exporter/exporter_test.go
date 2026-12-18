@@ -425,8 +425,8 @@ func TestExportCleansUpVolumeOnAttachFailureExistingMode(t *testing.T) {
 
 // On a Nova server of the cloud, a raw data volume is written to a new volume
 // attached to it, then attached to the spawned server: no image is made for
-// it. The root disk still goes through Glance, raw as it is: Nova boots the
-// new server from an image.
+// it. The root disk still goes through Glance, raw as it is: under auto
+// the new server boots from an image, as the original did.
 func TestExportSpawnWritesDataVolumeOnCloud(t *testing.T) {
 	cloud := keystonetest.NewCloud(t)
 	onCloud(cloud)
@@ -652,16 +652,65 @@ func TestExportTransfer(t *testing.T) {
 	}
 }
 
-// A server to spawn boots from a Glance image: attach could never restore
-// its root disk, so it is refused before anything is done.
-func TestNewExporterRefusesAttachOnSpawn(t *testing.T) {
-	cloud := keystonetest.NewCloud(t)
-	for _, location := range []string{"openstack-instance://", "openstack-instance://spawn"} {
-		t.Run(location, func(t *testing.T) {
-			p := params(cloud.AuthURL, location)
-			p["openstack_transfer"] = "attach"
-			_, err := NewExporter(t.Context(), nil, instance.Protocol, p)
-			require.ErrorContains(t, err, "cannot restore a new server via attach, only to an existing one")
+// Under attach nothing goes through Glance, the root disk of a server to
+// spawn included: it is written to a volume the server boots from. When it
+// cannot be, the restore fails, and Close leaves nothing behind.
+func TestExportSpawnAttach(t *testing.T) {
+	tests := []struct {
+		name         string
+		offCloud     bool
+		failBootable bool // Cinder refuses to mark the root volume bootable
+		root         common.DiskMetadata
+		wantErr      string
+	}{
+		{name: "boots from the root volume", root: deviceRootMetadata()},
+		{name: "off-cloud", offCloud: true, root: deviceRootMetadata(), wantErr: "openstack_transfer=attach: cannot attach to this host"},
+		{name: "qcow2 root", root: rootDiskMetadata(), wantErr: `openstack_transfer=attach: disk "orig-image": disk cannot be written to a block device: it is qcow2`},
+		{name: "root volume not bootable", failBootable: true, root: deviceRootMetadata(), wantErr: "bootable"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := keystonetest.NewCloud(t)
+			cloud.FailSetBootable = tt.failBootable
+			if !tt.offCloud {
+				onCloud(cloud)
+			}
+			fakeSpawn(cloud)
+			exp := newExporterTransfer(t, cloud, "openstack-instance://spawn", "attach")
+
+			_, err := exportAll(t.Context(), exp,
+				rootRecord(),
+				serverMetadataRecord(t, serverMetadata()),
+				dirRecord("/block-storage"),
+				dirRecord("/block-storage/cinder-vol-1"),
+				diskMetadataRecord(t, "/block-storage/cinder-vol-1", deviceVolumeMetadata()),
+				rawDiskRecord("/block-storage/cinder-vol-1"),
+				dirRecord("/block-storage/glance-orig-image"),
+				diskMetadataRecord(t, "/block-storage/glance-orig-image", tt.root),
+				rawDiskRecord("/block-storage/glance-orig-image"),
+			)
+			require.NoError(t, exp.Close(t.Context()))
+			assert.Empty(t, cloud.Uploads(), "no image")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Zero(t, cloud.ServersCreated())
+				assert.Empty(t, cloud.Leftovers())
+				return
+			}
+			require.NoError(t, err)
+
+			requests := cloud.VolumeRequests()
+			require.Len(t, requests, 2, "the data disk, then the root")
+			assert.Equal(t, serverMetadata().Flavor.Disk, requests[1].Size, "root volume size, from the flavor")
+
+			left := restoredVolumes(t, cloud)
+			require.Len(t, left, 2)
+			for _, id := range left {
+				assert.Equal(t, disk, cloud.Written(id), id)
+			}
+			assert.Equal(t, 1, cloud.ServersCreated())
+			assert.Equal(t, left[1:], cloud.BootVolumes(), "booted from the root volume")
+			assert.Equal(t, left, cloud.Attached(), "both are the spawned server's")
 		})
 	}
 }
