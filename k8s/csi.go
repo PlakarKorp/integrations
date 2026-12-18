@@ -398,6 +398,14 @@ func (k *k8s) fsServer(ctx context.Context, op, ns string, pvc *corev1.Persisten
 		}}
 	}
 
+	if len(k.kubeletCapas) > 0 {
+		// The capabilities only apply to root.  Asking for root
+		// explicitly makes an admission policy that would assign
+		// another UID reject the pod rather than run it without them.
+		container.SecurityContext.RunAsUser = new(int64(0))
+		container.SecurityContext.RunAsGroup = new(int64(0))
+	}
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: "plakar-" + op + "-",
@@ -421,6 +429,10 @@ func (k *k8s) fsServer(ctx context.Context, op, ns string, pvc *corev1.Persisten
 			// this pod at all, it's there just to serve
 			// grpc and read volumes.
 			AutomountServiceAccountToken: new(false),
+
+			// only there to be allowed root and capabilities by an
+			// admission policy.
+			ServiceAccountName: k.serviceAccount,
 
 			// a restart is never useful: the new instance
 			// generates a fresh keypair, so the fingerprint we
@@ -769,19 +781,33 @@ func (k *k8s) podRestore(ctx context.Context, fp *fspod, records <-chan *integra
 		CWD:             path,
 		MaxConcurrency:  k.opts.MaxConcurrency,
 	}
-	config := map[string]string{
-		"location": proto + "://" + path,
-	}
-	if proto == "fs" && k.skipRootPermsAndTime {
-		config["skip_root_perms_and_time"] = "true"
-	}
-	exporter, err := sdkclient.NewExporter(ctx, client, opts, proto, config)
+	exporter, err := sdkclient.NewExporter(ctx, client, opts, proto, k.exporterConfig(proto, path))
 	if err != nil {
 		return fmt.Errorf("failed to instantiate the exporter: %w", err)
 	}
 	defer func() { _ = exporter.Close(ctx) }()
 
 	return exporter.Export(ctx, nil, records, results)
+}
+
+// exporterConfig is the configuration of the exporter running in the
+// kubelet pod.
+func (k *k8s) exporterConfig(proto, path string) map[string]string {
+	config := map[string]string{
+		"location": proto + "://" + path,
+	}
+	if proto != "fs" {
+		return config
+	}
+	if k.skipRootPermsAndTime {
+		config["skip_root_perms_and_time"] = "true"
+	}
+	// The exporter chowns whenever it runs as root, but root without
+	// CHOWN fails, and a failed chown on a directory aborts the restore.
+	if !slices.Contains(k.kubeletCapas, "CHOWN") {
+		config["skip_ownership"] = "true"
+	}
+	return config
 }
 
 func (k *k8s) backupPvc(ctx context.Context, ns, name string, m *mux) error {
