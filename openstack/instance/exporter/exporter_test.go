@@ -661,7 +661,7 @@ func TestNewExporterRefusesAttachOnSpawn(t *testing.T) {
 			p := params(cloud.AuthURL, location)
 			p["openstack_transfer"] = "attach"
 			_, err := NewExporter(t.Context(), nil, instance.Protocol, p)
-			require.ErrorContains(t, err, "openstack_transfer=attach cannot restore to a new server")
+			require.ErrorContains(t, err, "cannot restore a new server via attach, only to an existing one")
 		})
 	}
 }
