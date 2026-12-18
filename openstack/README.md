@@ -332,6 +332,7 @@ The authentication keys of the inventory, plus:
 |-----|-------------|
 | `location` | `openstack-instance://` or `openstack-instance://spawn` to restore into a new server, or `openstack-instance://<server-id>` to attach every restored disk to that existing server. |
 | `openstack_region` | The region to restore into. Exactly one is required. |
+| `openstack_transfer` | `auto` (default) writes disks through the host when it can, else through Glance; `attach` writes them through the host or fails, and needs an existing server, as a spawned server boots from an image; `glance` always goes through Glance. |
 
 Spawn mode needs Nova server create and volume-attach rights, Glance image
 create, upload and delete rights, Neutron network read rights, and the Cinder

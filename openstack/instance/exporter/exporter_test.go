@@ -24,6 +24,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -63,13 +64,39 @@ func params(authURL, location string) map[string]string {
 // server by accident.
 func newExporterAt(t *testing.T, cloud *keystonetest.Cloud, location string) integration.Exporter {
 	t.Helper()
+	return newExporterTransfer(t, cloud, location, "")
+}
+
+// newExporterTransfer is newExporterAt with openstack_transfer set; "" leaves
+// it unset, for the default.
+func newExporterTransfer(t *testing.T, cloud *keystonetest.Cloud, location, transfer string) integration.Exporter {
+	t.Helper()
 	savedURL, savedDir := attach.MetadataURL, attach.DeviceDir
 	attach.MetadataURL, attach.DeviceDir = cloud.MetadataURL, cloud.DeviceDir
 	t.Cleanup(func() { attach.MetadataURL, attach.DeviceDir = savedURL, savedDir })
 
-	exp, err := NewExporter(t.Context(), nil, instance.Protocol, params(cloud.AuthURL, location))
+	p := params(cloud.AuthURL, location)
+	if transfer != "" {
+		p["openstack_transfer"] = transfer
+	}
+	exp, err := NewExporter(t.Context(), nil, instance.Protocol, p)
 	require.NoError(t, err)
 	return exp
+}
+
+// neverProbed fails the test if the preflight asks the metadata service.
+// Call it after newExporterTransfer, which points the preflight at the fake
+// cloud's.
+func neverProbed(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("openstack_transfer=glance probed the metadata service")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	saved := attach.MetadataURL
+	attach.MetadataURL = srv.URL + "/openstack/latest/meta_data.json"
+	t.Cleanup(func() { attach.MetadataURL = saved })
 }
 
 func newExporter(t *testing.T, cloud *keystonetest.Cloud) integration.Exporter {
@@ -537,6 +564,104 @@ func TestExportOnCloudFallsBackToGlance(t *testing.T) {
 			}
 			assert.Equal(t, left, cloud.Attached())
 			require.NoError(t, exp.Close(t.Context()))
+		})
+	}
+}
+
+// openstack_transfer decides the route onto an existing server, and a route
+// that was asked for and cannot be taken fails the restore before any disk's
+// bytes are read, instead of becoming the other one.
+func TestExportTransfer(t *testing.T) {
+	tests := []struct {
+		name         string
+		onCloud      bool // the host is a Nova server of the cloud
+		refuseAttach bool // Nova refuses the attach
+		readOnly     bool // the device turns up unwritable on the host
+		data         common.DiskMetadata
+		transfer     string
+		wantWritten  bool   // both disks are written to attached volumes, not uploaded
+		wantErr      string // Export fails, and nothing is left
+	}{
+		{name: "off-cloud auto", data: deviceVolumeMetadata(), transfer: "auto"},
+		{name: "off-cloud attach", data: deviceVolumeMetadata(), transfer: "attach", wantErr: "openstack_transfer=attach: cannot attach to this host: not a Nova server"},
+		{name: "off-cloud glance", data: deviceVolumeMetadata(), transfer: "glance"},
+		{name: "on-cloud auto", onCloud: true, data: deviceVolumeMetadata(), transfer: "auto", wantWritten: true},
+		{name: "on-cloud attach", onCloud: true, data: deviceVolumeMetadata(), transfer: "attach", wantWritten: true},
+		{name: "on-cloud glance", onCloud: true, data: deviceVolumeMetadata(), transfer: "glance"},
+		{name: "device unwritable auto", onCloud: true, readOnly: true, data: deviceVolumeMetadata(), transfer: "auto"},
+		{name: "device unwritable attach", onCloud: true, readOnly: true, data: deviceVolumeMetadata(), transfer: "attach", wantErr: `openstack_transfer=attach: disk "vol-1": `},
+		{name: "attach refused attach", onCloud: true, refuseAttach: true, data: deviceVolumeMetadata(), transfer: "attach", wantErr: `openstack_transfer=attach: disk "vol-1": attaching to server "host-1"`},
+		{name: "qcow2 attach", onCloud: true, data: volumeDiskMetadata(), transfer: "attach", wantErr: `openstack_transfer=attach: disk "vol-1": disk cannot be written to a block device: it is qcow2`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.readOnly && os.Getuid() == 0 {
+				t.Skip("root writes anything")
+			}
+			cloud := keystonetest.NewCloud(t)
+			cloud.FailVolumeAttach = tt.refuseAttach
+			cloud.DeviceReadOnly = tt.readOnly
+			cloud.DetachingPolls = 1
+			if tt.onCloud {
+				onCloud(cloud)
+			}
+			fakeExistingServer(cloud, "server-1", hostID)
+			exp := newExporterTransfer(t, cloud, "openstack-instance://server-1", tt.transfer)
+			if tt.transfer == "glance" {
+				neverProbed(t)
+			}
+
+			_, err := exportAll(t.Context(), exp,
+				rootRecord(),
+				serverMetadataRecord(t, serverMetadata()),
+				dirRecord("/block-storage"),
+				dirRecord("/block-storage/cinder-vol-1"),
+				diskMetadataRecord(t, "/block-storage/cinder-vol-1", tt.data),
+				rawDiskRecord("/block-storage/cinder-vol-1"),
+				dirRecord("/block-storage/glance-orig-image"),
+				diskMetadataRecord(t, "/block-storage/glance-orig-image", deviceRootMetadata()),
+				rawDiskRecord("/block-storage/glance-orig-image"),
+			)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Empty(t, cloud.Uploads(), "no disk went through Glance")
+				assert.Empty(t, cloud.Attached())
+				require.NoError(t, exp.Close(t.Context()))
+				assert.Empty(t, cloud.Leftovers())
+				return
+			}
+			require.NoError(t, err)
+
+			left := restoredVolumes(t, cloud)
+			require.Len(t, left, 2)
+			if tt.wantWritten {
+				assert.Empty(t, cloud.Uploads(), "no image")
+			} else {
+				assert.Len(t, cloud.Uploads(), 2)
+			}
+			for _, id := range left {
+				if tt.wantWritten {
+					assert.Equal(t, disk, cloud.Written(id), id)
+				} else {
+					assert.Nil(t, cloud.Written(id), id)
+				}
+			}
+			assert.Equal(t, left, cloud.Attached(), "attached to the existing server")
+			require.NoError(t, exp.Close(t.Context()))
+		})
+	}
+}
+
+// A server to spawn boots from a Glance image: attach could never restore
+// its root disk, so it is refused before anything is done.
+func TestNewExporterRefusesAttachOnSpawn(t *testing.T) {
+	cloud := keystonetest.NewCloud(t)
+	for _, location := range []string{"openstack-instance://", "openstack-instance://spawn"} {
+		t.Run(location, func(t *testing.T) {
+			p := params(cloud.AuthURL, location)
+			p["openstack_transfer"] = "attach"
+			_, err := NewExporter(t.Context(), nil, instance.Protocol, p)
+			require.ErrorContains(t, err, "cannot restore a new server via attach, only to an existing one")
 		})
 	}
 }

@@ -46,6 +46,9 @@ type Exporter struct {
 	// attachServerID is the existing Nova server to attach every restored
 	// disk to, or "" to spawn a new one.
 	attachServerID string
+	// transfer is the openstack_transfer option: how each disk's bytes reach
+	// its volume.
+	transfer common.Transfer
 }
 
 type diskRestore struct {
@@ -70,6 +73,14 @@ func NewExporter(ctx context.Context, opts *integration.Options, proto string, p
 	if err != nil {
 		return nil, err
 	}
+	attachServerID := suffix
+	if attachServerID == common.SpawnLocation {
+		attachServerID = ""
+	}
+	if cfg.Transfer == common.TransferAttach && attachServerID == "" {
+		// spawnServer boots the new server from a Glance image.
+		return nil, fmt.Errorf("cannot restore a new server via attach, only to an existing one: %s://<server-id>", proto)
+	}
 	clients, err := common.Connect(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -77,11 +88,7 @@ func NewExporter(ctx context.Context, opts *integration.Options, proto string, p
 	if len(clients) != 1 {
 		return nil, fmt.Errorf("connect: expected one region, got %d", len(clients))
 	}
-	attachServerID := suffix
-	if attachServerID == common.SpawnLocation {
-		attachServerID = ""
-	}
-	return &Exporter{client: clients[0], disks: map[string]*diskRestore{}, attachServerID: attachServerID}, nil
+	return &Exporter{client: clients[0], disks: map[string]*diskRestore{}, attachServerID: attachServerID, transfer: cfg.Transfer}, nil
 }
 
 func (exp *Exporter) Origin() string        { return "" }
@@ -113,12 +120,9 @@ func (exp *Exporter) Ping(ctx context.Context) error {
 func (exp *Exporter) Export(ctx context.Context, _ map[string]string, records <-chan *integration.Record, results chan<- *integration.Result) error {
 	defer close(results)
 
-	// The Nova server plakar runs on, for writing restored volumes through
-	// an attachment, as the importer reads them; nil when there is none.
-	host, err := exp.client.PreflightHost(ctx)
+	resolved, err := exp.client.ResolveTransfer(ctx, exp.transfer)
 	if err != nil {
-		log.Printf("openstack-instance: direct attachment unavailable: %v", err)
-		host = nil
+		return err
 	}
 
 	var serverMetadata *common.ServerMetadata
@@ -155,7 +159,7 @@ loop:
 			results <- record.Ok()
 
 		default:
-			if err := exp.handleDisk(ctx, record, host, serverMetadata); err != nil {
+			if err := exp.handleDisk(ctx, record, resolved.Host, serverMetadata); err != nil {
 				results <- record.Error(err)
 				return err
 			}
@@ -241,8 +245,10 @@ func (exp *Exporter) handleDisk(ctx context.Context, record *integration.Record,
 		if restore.imageID != "" || restore.volumeID != "" {
 			return fmt.Errorf("%s: a second disk for %q", record.Pathname, id)
 		}
-		if src := exp.writeSource(restore.metadata, id, server); src != nil && host != nil {
-			if w := exp.attachVolume(ctx, host, restore.metadata, src); w != nil {
+		if host != nil {
+			w, err := exp.attachVolume(ctx, host, restore.metadata, id, server)
+			switch {
+			case err == nil:
 				vol, err := w.Copy(ctx, record.Reader)
 				if err != nil {
 					return fmt.Errorf("write disk %q: %w", id, err)
@@ -250,7 +256,10 @@ func (exp *Exporter) handleDisk(ctx context.Context, record *integration.Record,
 				log.Printf("openstack-instance: restored volume %q for %q by writing it", vol.ID, id)
 				restore.volumeID = vol.ID
 				return nil
+			case exp.transfer == common.TransferAttach:
+				return fmt.Errorf("openstack_transfer=attach: disk %q: %w", id, err)
 			}
+			log.Printf("openstack-instance: disk %q: %v; restoring it through Glance", id, err)
 		}
 		image, err := exp.client.UploadTempImage(ctx, common.RestorePrefix+id, record.Reader, common.DiskFormat(restore.metadata), common.RestoreImageProperties(restore.metadata))
 		if err != nil {
@@ -296,22 +305,23 @@ func rootVolume(server *common.ServerMetadata, rootID string) *volumes.Volume {
 	return src
 }
 
-// attachVolume attaches a new volume shaped like src to host, for writing
-// the disk to, when the disk can be written to a block device and the
-// attach works. It returns nil when either fails, logging why when it is
-// worth knowing: none of the disk's bytes are read by then, so the disk can
-// go through Glance instead.
-func (exp *Exporter) attachVolume(ctx context.Context, host *servers.Server, metadata *common.DiskMetadata, src *volumes.Volume) *common.VolumeWrite {
-	if common.ValidateWriteAttachment(metadata) != nil {
-		return nil
+// attachVolume attaches a new volume, shaped as writeSource says, to host
+// for writing the disk to. None of the disk's bytes are read by then, so on
+// error the disk can still go through Glance.
+func (exp *Exporter) attachVolume(ctx context.Context, host *servers.Server, metadata *common.DiskMetadata, id string, server *common.ServerMetadata) (*common.VolumeWrite, error) {
+	src := exp.writeSource(metadata, id, server)
+	if src == nil {
+		return nil, errors.New("no volume to write it to")
+	}
+	if err := common.ValidateWriteAttachment(metadata); err != nil {
+		return nil, err
 	}
 	w, err := exp.client.AttachRestoreVolume(ctx, host, metadata, src)
 	if err != nil {
-		log.Printf("openstack-instance: disk %q: %v; restoring it through Glance", src.ID, err)
-		return nil
+		return nil, err
 	}
-	log.Printf("openstack-instance: writing disk %q to new volume %q through server %q", src.ID, w.Volume().ID, host.ID)
-	return w
+	log.Printf("openstack-instance: writing disk %q to new volume %q through server %q", id, w.Volume().ID, host.ID)
+	return w, nil
 }
 
 // rootDisk returns the snapshot's one Glance-origin disk: the server's root.
