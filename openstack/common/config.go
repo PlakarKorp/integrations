@@ -151,7 +151,7 @@ func parseTransfer(value string) (Transfer, error) {
 // more of them. Unset is none.
 func parseTempMetadata(value string) (map[string]string, error) {
 	if value == "" {
-		return nil, nil
+		return map[string]string{}, nil
 	}
 	key, val, ok := strings.Cut(value, "=")
 	if !ok || key == "" {
