@@ -178,7 +178,11 @@ func (c *Client) CreateServer(ctx context.Context, opts servers.CreateOpts) (*se
 	if err != nil {
 		return nil, fmt.Errorf("create server %q: %w", opts.Name, err)
 	}
-	logCreated(kindServer, created.ID, opts.Name, field("image_id", opts.ImageRef))
+	source := field("image_id", opts.ImageRef)
+	if len(opts.BlockDevice) > 0 {
+		source = field("volume_id", opts.BlockDevice[0].UUID)
+	}
+	logCreated(kindServer, created.ID, opts.Name, source)
 	server, err := waitStatus(ctx, kindServer, created.ID, getServer(nova, created.ID), statusServerActive, statusServerError)
 	if err != nil {
 		return nil, err

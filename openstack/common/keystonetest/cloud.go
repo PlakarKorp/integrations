@@ -114,6 +114,8 @@ type Cloud struct {
 	// BootFromVolume makes every image carry a block_device_mapping
 	// property, as the one Nova creates for a boot-from-volume server does.
 	BootFromVolume bool
+	// FailSetBootable makes marking a volume bootable fail with a 400.
+	FailSetBootable bool
 	// FailVolumeAttach makes attaching a volume to a server fail with a 400.
 	FailVolumeAttach bool
 	// AttachedStatus, when set, is what reads report for an attached volume
@@ -136,6 +138,7 @@ type Cloud struct {
 	requests       []VolumeRequest
 	written        map[string][]byte
 	serversCreated int
+	bootVolumes    []string
 	mux            *http.ServeMux
 }
 
@@ -171,6 +174,7 @@ type resource struct {
 	final      string // the status a volume ends in, when not available
 	encrypted  bool   // a volume of an encrypted type
 	blank      bool   // a volume created from nothing: its device is empty
+	bootable   bool   // a volume marked bootable through os-set_bootable
 	attachedTo string // the server a volume is attached to
 	detaching  int    // reads left reporting detaching, once detached
 	fromCinder bool   // an image Cinder uploads a volume to
@@ -279,9 +283,18 @@ func NewCloud(t *testing.T, volumes ...string) *Cloud {
 			SetImageMetadata *struct {
 				Metadata map[string]string `json:"metadata"`
 			} `json:"os-set_image_metadata"`
+			SetBootable *struct {
+				Bootable bool `json:"bootable"`
+			} `json:"os-set_bootable"`
 		}
 		c.decode(r, &body)
 		switch {
+		case body.SetBootable != nil:
+			if c.FailSetBootable || !c.setBootable(r.PathValue("id"), body.SetBootable.Bootable) {
+				c.reply(w, http.StatusBadRequest, nil)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
 		case body.SetImageMetadata != nil:
 			// Cinder copies a new volume's image metadata from its snapshot
 			// while creating it: refuse, so callers must wait for available.
@@ -429,9 +442,33 @@ func NewCloud(t *testing.T, volumes ...string) *Cloud {
 		}})
 	})
 	mux.HandleFunc("POST /compute/servers", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Server struct {
+				ImageRef     string `json:"imageRef"`
+				BlockDevices []struct {
+					UUID            string `json:"uuid"`
+					SourceType      string `json:"source_type"`
+					DestinationType string `json:"destination_type"`
+					BootIndex       int    `json:"boot_index"`
+				} `json:"block_device_mapping_v2"`
+			} `json:"server"`
+		}
+		c.decode(r, &body)
 		c.mu.Lock()
 		c.next++
 		id := fmt.Sprintf("server-%d", c.next)
+		c.mu.Unlock()
+		for _, d := range body.Server.BlockDevices {
+			if body.Server.ImageRef != "" || d.SourceType != "volume" || d.DestinationType != "volume" || d.BootIndex != 0 {
+				c.unexpected(w, r)
+				return
+			}
+			if !c.boot(d.UUID, id) {
+				c.reply(w, http.StatusBadRequest, nil)
+				return
+			}
+		}
+		c.mu.Lock()
 		c.serversCreated++
 		c.mu.Unlock()
 		c.reply(w, http.StatusAccepted, map[string]any{"server": map[string]any{"id": id, "status": "BUILD"}})
@@ -531,6 +568,13 @@ func (c *Cloud) ServersCreated() int {
 	return c.serversCreated
 }
 
+// BootVolumes lists the volumes servers were booted from, in order.
+func (c *Cloud) BootVolumes() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.bootVolumes)
+}
+
 // Vanish deletes resources behind the client's back, as another user would.
 // Reading or deleting them then gets a 404.
 func (c *Cloud) Vanish(ids ...string) {
@@ -616,6 +660,34 @@ func (c *Cloud) setImageMetadata(id string, md map[string]string) bool {
 		res.imageMetadata = map[string]string{}
 	}
 	maps.Copy(res.imageMetadata, md)
+	return true
+}
+
+// setBootable reports whether the volume exists, and marks it.
+func (c *Cloud) setBootable(id string, bootable bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	res, ok := c.resources[id]
+	if !ok || res.kind != "volume" || res.deleted {
+		return false
+	}
+	res.bootable = bootable
+	return true
+}
+
+// boot attaches the volume to a new server as its root disk. Like Nova, it
+// refuses one that is not bootable or not available.
+func (c *Cloud) boot(volumeID, serverID string) bool {
+	c.mu.Lock()
+	res, ok := c.resources[volumeID]
+	bootable := ok && res.bootable
+	c.mu.Unlock()
+	if !bootable || c.attach(volumeID, serverID) != http.StatusOK {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bootVolumes = append(c.bootVolumes, volumeID)
 	return true
 }
 

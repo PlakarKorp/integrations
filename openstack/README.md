@@ -315,9 +315,21 @@ neither resolves. Security groups are attached by name, as saved, with no
 resolution. Each volume is reattached to its original device (e.g.
 `/dev/vdb`) when the backup recorded one, or left for Nova to pick otherwise.
 
-Each disk's restore image goes through the same temporary Glance upload as
-the volume restore, and is deleted once the server or the volume is created
-from it, or when the exporter closes if a later disk's restore fails first.
+Each disk that ends up as a Cinder volume is restored one of two ways. When
+plakar runs on a Nova server of the same cloud, project and region (found as
+the volume backup finds it) and the disk is raw and unencrypted, as one read
+from a block device is, a new volume is attached to that server, the disk
+written to it and the volume detached, then attached to the restored server;
+nothing goes through Glance. Otherwise, or when the attach fails, the disk is
+uploaded to a temporary Glance image, in the format the backup recorded, and
+the volume created from it. The root disk of a server to spawn goes
+through Glance, and the server boots from the image, as the original did. With
+`openstack_transfer` set to `attach`, it is written to a volume like the others
+instead, sized from the backed-up flavor's disk, and the server boots from that
+volume, which stays when the server is deleted. Each restore image
+is deleted once the server or the volume is created from it; when the
+exporter closes because a later step failed, the images left, and the
+volumes written but not yet attached, are deleted.
 
 ### Configuration
 
@@ -328,13 +340,16 @@ The authentication keys of the inventory, plus:
 | `location` | `openstack-instance://` or `openstack-instance://spawn` to restore into a new server, or `openstack-instance://<server-id>` to attach every restored disk to that existing server. |
 | `openstack_region` | The region to restore into. Exactly one is required. |
 | `openstack_temporary_metadata` | Optional `key=value`, set as metadata on every resource the connector creates and deletes again, so billing can leave them out. |
+| `openstack_transfer` | `auto` (default) writes disks through the host when it can, else through Glance; `attach` writes them through the host or fails, and boots a new server from its root volume; `glance` always goes through Glance. |
 
 Spawn mode needs Nova server create and volume-attach rights, Glance image
 create, upload and delete rights, Neutron network read rights, and the Cinder
 rights the volume restore needs, on the target project. Existing-server mode
 needs fewer: no Nova server-create, flavor-read, or network-read rights —
 only Nova volume-attach, Glance image create, upload and delete, and Cinder
-volume create and delete.
+volume create and delete. Writing a volume through the host also needs Nova
+server read and volume detach rights, and root or the `disk` group on the
+host, as reading one does.
 
 ### Usage
 

@@ -47,6 +47,11 @@ func TestExporterSchemaAccepts(t *testing.T) {
 		{name: "temporary metadata, empty value", edit: map[string]string{"openstack_temporary_metadata": "billing="}},
 		{name: "temporary metadata, = in value", edit: map[string]string{"openstack_temporary_metadata": "billing=a=b"}},
 		{name: "existing server", edit: map[string]string{"location": "openstack-instance://server-1"}},
+		{name: "transfer auto", edit: map[string]string{"openstack_transfer": "auto"}},
+		{name: "transfer glance", edit: map[string]string{"openstack_transfer": "glance"}},
+		{name: "transfer attach, new server", edit: map[string]string{"openstack_transfer": "attach"}},
+		{name: "transfer attach, spawn", edit: map[string]string{"location": "openstack-instance://spawn", "openstack_transfer": "attach"}},
+		{name: "transfer attach, existing server", edit: map[string]string{"location": "openstack-instance://server-1", "openstack_transfer": "attach"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,6 +83,7 @@ func TestExporterSchemaRejects(t *testing.T) {
 		{name: "empty credential secret", edit: map[string]string{"openstack_application_credential_secret": ""}},
 		{name: "temporary metadata, no =", edit: map[string]string{"openstack_temporary_metadata": "billing"}},
 		{name: "temporary metadata, no key", edit: map[string]string{"openstack_temporary_metadata": "=exempt"}},
+		{name: "unknown transfer", edit: map[string]string{"openstack_transfer": "swift"}},
 		{
 			name: "trust with project id",
 			edit: map[string]string{"openstack_username": "trustee", "openstack_password": "pass", "openstack_trust_id": "t1", "openstack_project_id": "p1"},

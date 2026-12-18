@@ -187,7 +187,7 @@ func (exp *Exporter) restoreDisk(ctx context.Context, record *integration.Record
 		// None of the disk's bytes are read until writeDisk, so an attach
 		// the cloud refuses still leaves the whole disk for Glance under
 		// auto; under attach it is the restore's failure.
-		w, err := exp.client.AttachRestoreVolume(ctx, resolved.Host, metadata)
+		w, err := exp.client.AttachRestoreVolume(ctx, resolved.Host, metadata, metadata.Volume)
 		switch {
 		case err == nil:
 			log.Printf("openstack-block: writing volume %q to new volume %q through server %q", metadata.Volume.ID, w.Volume().ID, resolved.Host.ID)
