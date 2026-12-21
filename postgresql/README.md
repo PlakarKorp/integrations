@@ -474,8 +474,8 @@ The PostgreSQL server must have:
 
 There is no dedicated exporter for `postgres+bin://`.  Because the snapshot
 contains plain files, any file-restore connector can be used to write them
-back to disk.  The restored directory is a valid PostgreSQL data directory
-that can be started directly.
+back to disk.  The data directory is restored under `data/`, next to the
+snapshot's `manifest.json`, and can be started directly.
 
 ```bash
 # Restore the data directory to ./pgdata using the built-in fs connector
@@ -483,12 +483,14 @@ plakar restore -to ./pgdata <snapid>
 
 # Start PostgreSQL against the restored data directory
 docker run --rm \
-    -v "$PWD/pgdata:/var/lib/postgresql/data" \
+    -e PGDATA=/var/lib/postgresql/data \
+    -v "$PWD/pgdata/data:/var/lib/postgresql/data" \
     postgres:<postgres_version>
 ```
 
 Replace `<postgres_version>` with the **same major version** that was
-running when the backup was taken (e.g. `17`).
+running when the backup was taken (e.g. `17`).  `PGDATA` is set explicitly
+because images 18 and later default to `/var/lib/postgresql/<major>/docker`.
 
 > **Important:** the data directory must not be in use by a running
 > PostgreSQL instance before restoration begins.  Stop the server first,
@@ -503,10 +505,11 @@ plakar backup @mypg
 
 # Restore to a local directory and start with Docker
 plakar restore -to ./pgdata <snapid>
-docker run --rm -v "$PWD/pgdata:/var/lib/postgresql/data" postgres:17
+docker run --rm -e PGDATA=/var/lib/postgresql/data \
+    -v "$PWD/pgdata/data:/var/lib/postgresql/data" postgres:17
 
-# Restore to a remote host via SFTP
-plakar restore -to sftp://user@host/var/lib/postgresql/data <snapid>
+# Restore to a remote host via SFTP (the cluster lands in .../data)
+plakar restore -to sftp://user@host/var/lib/postgresql <snapid>
 # then on the remote host: pg_ctl -D /var/lib/postgresql/data start
 ```
 
