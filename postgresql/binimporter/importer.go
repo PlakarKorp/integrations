@@ -21,7 +21,7 @@ import (
 )
 
 func init() {
-	_ = integration.RegisterImporter("postgres+bin", location.FLAG_STREAM|location.FLAG_NEEDACK, NewBinImporter)
+	_ = integration.RegisterImporter("postgres+bin", location.FLAG_STREAM|location.FLAG_NEEDACK|location.FLAG_NOCACHE, NewBinImporter)
 }
 
 type BinImporter struct {
@@ -202,5 +202,7 @@ func (p *BinImporter) Flags() location.Flags {
 	// FLAG_STREAM: the tar stream is non-seekable and must be read sequentially.
 	// FLAG_NEEDACK: each entry must be fully consumed before tr.Next() can advance;
 	//               the ack signals that the caller is done with the current entry.
-	return location.FLAG_STREAM | location.FLAG_NEEDACK
+	// FLAG_NOCACHE: kloset's VFS cache warmer batches records before acking
+	//               them, which deadlocks a NEEDACK importer.
+	return location.FLAG_STREAM | location.FLAG_NEEDACK | location.FLAG_NOCACHE
 }

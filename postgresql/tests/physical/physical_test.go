@@ -41,6 +41,26 @@ func TestPhysicalBackup(t *testing.T) {
 	testhelpers.CatFile(ctx, t, plakarContainer, "/var/backups", snapshots[0].ID, "/manifest.json")
 }
 
+// TestPhysicalBackupTwice verifies that a second backup into the same store
+// completes.  Once a previous snapshot exists, kloset's VFS cache warmer
+// batches records before acking them and deadlocked this NEEDACK importer.
+func TestPhysicalBackupTwice(t *testing.T) {
+	ctx := context.Background()
+
+	net := testhelpers.NewNetwork(ctx, t)
+	testhelpers.StartPostgresContainer(ctx, t, net, "postgres")
+	plakarContainer := testhelpers.StartPlakarContainer(ctx, t, net)
+
+	testhelpers.ExecOK(ctx, t, plakarContainer, "plakar", "at", "/var/backups", "create", "-plaintext")
+	for range 2 {
+		testhelpers.ExecOK(ctx, t, plakarContainer,
+			"timeout", "120",
+			"plakar", "at", "/var/backups", "backup", "-o", "fast_checkpoint=true",
+			"postgres+bin://postgres:secret@postgres",
+		)
+	}
+}
+
 // TestPhysicalBackupFastCheckpoint verifies that fast_checkpoint=true does
 // not wait for a spread checkpoint. With checkpoint_timeout=1h and dirty
 // buffers to flush, a spread checkpoint would take minutes.
