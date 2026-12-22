@@ -243,16 +243,44 @@ func (s *Store) List(ctx context.Context, res integration.StorageResource, flag 
 			return
 		}
 
-		var ret []integration.StorageResourceEntry
-		if err := json.NewDecoder(r.Body).Decode(&ret); err != nil {
-			yield(nil, err)
+		// decode each entry, one by one, without materalizing the
+		// whole list.
+		const maxEntrySize = 64 << 10
+
+		body := &io.LimitedReader{R: r.Body, N: maxEntrySize}
+		dec := json.NewDecoder(body)
+
+		tok, err := dec.Token()
+		if err != nil {
+			yield(nil, fmt.Errorf("invalid listing: %w", err))
+			return
+		}
+		if tok == nil {
+			return // null is an empty list
+		}
+		if tok != json.Delim('[') {
+			yield(nil, fmt.Errorf("invalid listing: unexpected %v", tok))
 			return
 		}
 
-		for i := range ret {
-			if !yield(&ret[i], nil) {
+		for {
+			body.N = maxEntrySize
+			if !dec.More() {
+				break
+			}
+
+			var entry integration.StorageResourceEntry
+			if err := dec.Decode(&entry); err != nil {
+				yield(nil, fmt.Errorf("invalid listing: %w", err))
 				return
 			}
+			if !yield(&entry, nil) {
+				return
+			}
+		}
+
+		if _, err := dec.Token(); err != nil {
+			yield(nil, fmt.Errorf("truncated listing: %w", err))
 		}
 	}
 }
