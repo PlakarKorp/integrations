@@ -188,6 +188,16 @@ func (s *Store) sendRequest(ctx context.Context, method string, requestType stri
 }
 
 func (s *Store) Create(ctx context.Context, config []byte) error {
+	r, err := s.sendRequest(ctx, "GET", "/", nil, nil, 0)
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+
+	if r.StatusCode != 200 {
+		return fmt.Errorf("%s", errorBody(r))
+	}
+
 	return nil
 }
 
