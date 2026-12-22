@@ -124,7 +124,7 @@ func (buckets *Buckets) Get(mac integration.MAC) (io.ReadCloser, error) {
 		return nil, err
 	}
 
-	fp, err := os.Open(p)
+	fp, err := open(p)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func (buckets *Buckets) GetBlob(mac integration.MAC, offset uint64, length uint3
 		return nil, err
 	}
 
-	fp, err := os.Open(p)
+	fp, err := open(p)
 	if err != nil {
 		return nil, err
 	}
