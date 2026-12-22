@@ -109,6 +109,8 @@ func (s *Store) Create(ctx context.Context, config []byte) error {
 }
 
 func (s *Store) Open(ctx context.Context) ([]byte, error) {
+	const maxConfigSize = 1 << 20
+
 	s.packfiles = NewBuckets(s.Path("packfiles"))
 	s.states = NewBuckets(s.Path("states"))
 
@@ -118,9 +120,12 @@ func (s *Store) Open(ctx context.Context) ([]byte, error) {
 	}
 	defer func() { _ = rd.Close() }() // do we care about err?
 
-	data, err := io.ReadAll(rd)
+	data, err := io.ReadAll(io.LimitReader(rd, maxConfigSize+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > maxConfigSize {
+		return nil, fmt.Errorf("CONFIG larger than %d bytes", maxConfigSize)
 	}
 
 	return data, nil
