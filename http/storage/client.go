@@ -192,6 +192,8 @@ func (s *Store) Create(ctx context.Context, config []byte) error {
 }
 
 func (s *Store) Open(ctx context.Context) ([]byte, error) {
+	const maxConfigSize = 1 << 20
+
 	r, err := s.sendRequest(ctx, "GET", "/", nil, nil, 0)
 	if err != nil {
 		return nil, err
@@ -202,7 +204,15 @@ func (s *Store) Open(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("%s", errorBody(r))
 	}
 
-	return io.ReadAll(r.Body)
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxConfigSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigSize {
+		return nil, fmt.Errorf("CONFIG larger than %d bytes", maxConfigSize)
+	}
+
+	return data, nil
 }
 
 func (s *Store) Close(ctx context.Context) error {
