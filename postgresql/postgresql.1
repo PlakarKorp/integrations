@@ -610,7 +610,8 @@ Restore a physical backup to a local directory and start with Docker:
 .Bd -literal -offset indent
 $ plakar restore -to ./pgdata <snapid>
 $ docker run --rm \e
-    -v "$PWD/pgdata:/var/lib/postgresql/data" \e
+    -e PGDATA=/var/lib/postgresql/data \e
+    -v "$PWD/pgdata/data:/var/lib/postgresql/data" \e
     postgres:17
 .Ed
 .Sh SEE ALSO
