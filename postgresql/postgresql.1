@@ -638,7 +638,23 @@ that writes each segment under its final name only once it is complete.
 The location is the archive directory,
 .Li postgres+wal:///path/to/archive .
 A relative path is resolved against the current directory.
-There are no other options.
+.Bl -tag -width Ds
+.It Ar cleanup
+On a backup with
+.Fl onto ,
+delete from the archive the segments named before the previous snapshot's
+.Li last_wal ,
+including
+.Li .partial
+and compressed files: that snapshot holds them.
+.Li .history
+and
+.Li .backup
+files are kept.
+A file that cannot be deleted is reported and left for the next backup.
+Leave it off when something else, such as a standby, reads the archive.
+Defaults to false.
+.El
 .Sh EXAMPLES
 Back up a single database:
 .Bd -literal -offset indent
@@ -676,6 +692,11 @@ Back up the WAL archive, then the segments archived since:
 $ plakar source add mywal postgres+wal:///var/lib/postgresql/wal-archive
 $ plakar backup @mywal
 $ plakar backup -onto <snapid> @mywal
+.Ed
+.Pp
+The same, deleting the segments the previous snapshot holds:
+.Bd -literal -offset indent
+$ plakar backup -onto <snapid> -o cleanup=true @mywal
 .Ed
 .Pp
 Restore a physical backup to a local directory and start with Docker:

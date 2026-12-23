@@ -9,6 +9,11 @@
       "minLength": 1,
       "description": "Directory where archive_command stores WAL segments: postgres+wal:///path/to/archive",
       "pattern": "^postgres\\+wal://"
+    },
+    "cleanup": {
+      "type": "boolean",
+      "default": false,
+      "description": "On a backup with -onto, delete the segments named before the previous snapshot's last_wal: that snapshot holds them."
     }
   }
 }

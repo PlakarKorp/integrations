@@ -563,8 +563,14 @@ archive_command = 'if [ -f /var/lib/postgresql/wal-archive/%f ]; then cmp -s %p 
 ### Importer options (`postgres+wal://`)
 
 The location is the archive directory, `postgres+wal:///path/to/archive`.
-A relative path is resolved against the current directory.  There are no
-other options.
+A relative path is resolved against the current directory.
+
+| Option | Default | Description |
+|---|---|---|
+| `cleanup` | `false` | On a backup with `-onto`, delete from the archive the segments named before the previous snapshot's `last_wal` (`.partial` and compressed files included): that snapshot holds them.  `.history` and `.backup` files are kept.  A file that cannot be deleted is reported and left for the next backup. |
+
+Leave `cleanup` off when something else, such as a standby, reads the
+archive.
 
 ---
 

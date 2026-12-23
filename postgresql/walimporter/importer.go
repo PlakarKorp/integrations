@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/PlakarKorp/integration-sdk"
@@ -47,6 +49,9 @@ type WALImporter struct {
 	// lastWAL is the previous snapshot's last_wal, empty to take the whole
 	// archive.
 	lastWAL string
+	// cleanup deletes the segments before lastWAL: being passed lastWAL
+	// proves the snapshot holding them was committed.
+	cleanup bool
 }
 
 // NewWALImporter returns an importer for postgres+wal:///path/to/archive.
@@ -60,6 +65,12 @@ func NewWALImporter(ctx context.Context, opts *integration.Options, name string,
 	}
 
 	imp := &WALImporter{dir: dir}
+	if v := config["cleanup"]; v != "" {
+		var err error
+		if imp.cleanup, err = strconv.ParseBool(v); err != nil {
+			return nil, fmt.Errorf("postgres+wal: cleanup: %w", err)
+		}
+	}
 	if opts != nil {
 		imp.hostname = opts.Hostname
 		last, err := prevLastWAL(opts.Context)
@@ -98,15 +109,15 @@ func checkDir(dir string) error {
 	return nil
 }
 
-// selectWAL lists the archived files of dir to include from last on, and the
-// highest segment among them.  An empty last selects every archived file.
-func selectWAL(dir, last string) ([]string, string, error) {
+// selectWAL lists the archived files of dir to include from last on, the
+// segments before last, and the highest segment included.  An empty last
+// selects every archived file.
+func selectWAL(dir, last string) (names, old []string, end string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, "", fmt.Errorf("postgres+wal: %w", err)
+		return nil, nil, "", fmt.Errorf("postgres+wal: %w", err)
 	}
-	var names []string
-	end := last
+	end = last
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
@@ -116,6 +127,7 @@ func selectWAL(dir, last string) ([]string, string, error) {
 			// Inclusive: the segment holding last may have been captured
 			// before it was complete.
 			if m[1] < last {
+				old = append(old, name)
 				continue
 			}
 			end = max(end, m[1])
@@ -124,15 +136,23 @@ func selectWAL(dir, last string) ([]string, string, error) {
 		}
 		names = append(names, name)
 	}
-	return names, end, nil
+	return names, old, end, nil
 }
 
 func (p *WALImporter) Import(ctx context.Context, records chan<- *integration.Record, results <-chan *integration.Result) (map[string]string, error) {
 	defer close(records)
 
-	names, end, err := selectWAL(p.dir, p.lastWAL)
+	names, old, end, err := selectWAL(p.dir, p.lastWAL)
 	if err != nil {
 		return nil, err
+	}
+
+	if p.cleanup {
+		for _, name := range old {
+			if err := os.Remove(filepath.Join(p.dir, name)); err != nil {
+				log.Printf("postgres+wal: warning: cleanup: %v", err)
+			}
+		}
 	}
 
 	for _, name := range names {
