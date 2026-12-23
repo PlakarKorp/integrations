@@ -437,7 +437,9 @@ func TestUploadTempImageSetsProperties(t *testing.T) {
 // Every resource a backup or a restore creates and deletes again carries the
 // openstack_temporary_metadata pair, so billing can leave it out. The pair is
 // split at its first "=", and properties of our own are kept alongside it. A
-// restored volume is the user's to keep, and carries none.
+// restore image carries it as a Glance tag instead: Cinder copies an image's
+// properties into the volumes made from it, and a restored volume is the
+// user's to keep, so it must carry none.
 func TestTemporaryResourcesCarryTempMetadata(t *testing.T) {
 	cloud := keystonetest.NewCloud(t, "vol-1")
 	client := connectCloudWith(t, cloud, map[string]string{"openstack_temporary_metadata": "billing=exempt=yes"})
@@ -465,9 +467,11 @@ func TestTemporaryResourcesCarryTempMetadata(t *testing.T) {
 	assert.Equal(t, tag, cloud.Metadata(snap.ID), "snapshot")
 	assert.Equal(t, tag, cloud.Metadata(tmp.ID), "temporary volume")
 	assert.Equal(t, map[string]string{"billing": "exempt=yes", "plakar_backup": "true"}, cloud.Metadata(backupImg.ID), "backup image")
-	assert.Equal(t, map[string]string{"billing": "exempt=yes", "cinder_encryption_key_id": "key-1"}, cloud.Metadata(restoreImg.ID), "restore image")
+	assert.Equal(t, map[string]string{"cinder_encryption_key_id": "key-1"}, cloud.Metadata(restoreImg.ID), "restore image properties")
+	assert.Equal(t, []string{"billing=exempt=yes"}, cloud.Tags(restoreImg.ID), "restore image tags")
 	assert.Equal(t, map[string]string{"billing": "exempt=yes", "k": "v"}, cloud.Metadata(staging.ID), "staging volume")
 	assert.Equal(t, map[string]string{"k": "v"}, cloud.Metadata(restored.ID), "restored volume")
+	assert.Equal(t, map[string]string{"cinder_encryption_key_id": "key-1"}, cloud.ImageMetadata(restored.ID), "restored volume image metadata")
 }
 
 // Without openstack_temporary_metadata, nothing is added.
@@ -484,9 +488,15 @@ func TestTemporaryResourcesWithoutTempMetadata(t *testing.T) {
 	img, err := client.UploadVolumeImage(t.Context(), tmp, &cleanup)
 	require.NoError(t, err)
 
+	restoreImg, err := client.UploadTempImage(t.Context(), "restore-image", bytes.NewReader([]byte("data")), "qcow2", nil)
+	require.NoError(t, err)
+	defer client.DeleteTempImage(t.Context(), restoreImg.ID)
+
 	assert.Empty(t, cloud.Metadata(snap.ID))
 	assert.Empty(t, cloud.Metadata(tmp.ID))
 	assert.Equal(t, map[string]string{"plakar_backup": "true"}, cloud.Metadata(img.ID))
+	assert.Empty(t, cloud.Metadata(restoreImg.ID))
+	assert.Empty(t, cloud.Tags(restoreImg.ID))
 }
 
 func TestRequiredSizeGiB(t *testing.T) {
