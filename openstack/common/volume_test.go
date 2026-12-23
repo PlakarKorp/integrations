@@ -435,7 +435,7 @@ func TestUploadTempImageSetsProperties(t *testing.T) {
 }
 
 // Every resource a backup or a restore creates and deletes again carries the
-// openstack_temporary_metadata pair, so billing can leave it out. The pair is
+// openstack_temporary_metadata pair, to tag it as temporary. The pair is
 // split at its first "=", and properties of our own are kept alongside it. A
 // restore image carries it as a Glance tag instead: Cinder copies an image's
 // properties into the volumes made from it, and a restored volume is the

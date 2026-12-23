@@ -70,7 +70,7 @@
       "type": "string",
       "pattern": "^[^=]+=",
       "$comment": "^ start, [^=]+ a non-empty key with no =, = the separator; the value is anything, more = included",
-      "description": "key=value set as a Glance tag on every image the connector uploads and deletes again, so billing can leave them out; not as a property, which Cinder and Nova copy onto the restored volumes and servers"
+      "description": "key=value set as a Glance tag on every image the connector uploads and deletes again, to tag it as temporary; not as a property, which Cinder and Nova copy onto the restored volumes and servers"
     },
     "openstack_transfer": {
       "type": "string",

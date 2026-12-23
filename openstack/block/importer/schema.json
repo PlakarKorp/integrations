@@ -73,7 +73,7 @@
       "type": "string",
       "pattern": "^[^=]+=",
       "$comment": "^ start, [^=]+ a non-empty key with no =, = the separator; the value is anything, more = included",
-      "description": "key=value set as metadata on every resource the connector creates and deletes again (snapshots, temporary volumes, images), so billing can leave them out"
+      "description": "key=value set as metadata on every resource the connector creates and deletes again (snapshots, temporary volumes, images), to tag it as temporary"
     },
     "openstack_transfer": {
       "type": "string",

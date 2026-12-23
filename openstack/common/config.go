@@ -46,7 +46,7 @@ type Config struct {
 	// and ignores it.
 	Transfer Transfer
 	// tempMetadata is set on every resource a connector creates and deletes
-	// again, so billing can tell them from the project's own.
+	// again, to tag it as temporary.
 	tempMetadata map[string]string
 }
 
