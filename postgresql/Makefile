@@ -18,6 +18,7 @@ build:
 	${GO} build -v -o postgresqlImporter${EXT} ./plugin/importer
 	${GO} build -v -o postgresqlExporter${EXT} ./plugin/exporter
 	${GO} build -v -o postgresqlBinImporter${EXT} ./plugin/binimporter
+	${GO} build -v -o postgresqlWALImporter${EXT} ./plugin/walimporter
 	${GO} build -v -o postgresqlAWSImporter${EXT} ./plugin/awsimporter
 	${GO} build -v -o postgresqlAWSExporter${EXT} ./plugin/awsexporter
 
@@ -59,5 +60,5 @@ $(QA_DIR)/golangci.yml $(QA_DIR)/versions:
 	curl -fsSL -o $@ https://raw.githubusercontent.com/PlakarKorp/QA/$(QA_VERSION)/integrations/$(@F)
 
 clean:
-	rm -f postgresqlImporter postgresqlExporter postgresqlBinImporter postgresqlAWSImporter postgresqlAWSExporter
+	rm -f postgresqlImporter postgresqlExporter postgresqlBinImporter postgresqlWALImporter postgresqlAWSImporter postgresqlAWSExporter
 	rm -rf .qa

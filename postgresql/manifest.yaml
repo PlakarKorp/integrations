@@ -20,6 +20,12 @@ connectors:
     class: database
     subclass: postgresql
   - type: importer
+    executable: postgresqlWALImporter
+    protocols: [postgres+wal]
+    validator: ./walimporter/schema.json
+    class: database
+    subclass: postgresql
+  - type: importer
     executable: postgresqlAWSImporter
     protocols: [postgres+aws]
     validator: ./awsimporter/schema.json

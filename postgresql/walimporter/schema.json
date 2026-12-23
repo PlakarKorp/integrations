@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plakar PostgreSQL WAL Archive Importer Connector Config",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Directory where archive_command stores WAL segments: postgres+wal:///path/to/archive",
+      "pattern": "^postgres\\+wal://"
+    }
+  }
+}

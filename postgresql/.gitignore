@@ -1,6 +1,7 @@
 /postgresqlImporter
 /postgresqlExporter
 /postgresqlBinImporter
+/postgresqlWALImporter
 /postgresqlAWSImporter
 /postgresqlAWSExporter
 /postgresql_*.ptar

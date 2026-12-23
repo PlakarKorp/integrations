@@ -2,13 +2,15 @@
 
 ## Overview
 
-This integration provides two independent backup strategies for PostgreSQL:
+This integration provides two independent backup strategies for PostgreSQL,
+and a WAL archive backup for point-in-time recovery:
 
 | Protocol | Tool | Granularity | Restore requires |
 |---|---|---|---|
 | `postgres://` | `pg_dump` + `pg_dumpall --globals-only` | logical (SQL) | a running PostgreSQL server |
 | `postgres+aws://` | `pg_dump` + `pg_dumpall --globals-only` + AWS IAM token | logical (SQL) | a running PostgreSQL server |
 | `postgres+bin://` | `pg_basebackup` | physical (binary) | any file-restore connector |
+| `postgres+wal://` | `archive_command` output | WAL segments | any file-restore connector |
 
 ---
 
@@ -515,11 +517,63 @@ plakar restore -to sftp://user@host/var/lib/postgresql <snapid>
 
 ---
 
+## WAL archive — `postgres+wal://`
+
+### How it works
+
+The importer backs up the local directory where the server's
+`archive_command` stores WAL segments.  Together with a `postgres+bin://`
+snapshot, these segments allow point-in-time recovery.
+
+The first backup takes the whole directory.  Each snapshot records
+`last_wal`, the newest segment it covers, in its metadata (`plakar info
+<snapshot>` shows it).  A backup with `-onto <snapshot>` keeps the files of
+that snapshot and adds the files archived since its `last_wal`:
+
+```bash
+plakar backup postgres+wal:///var/lib/postgresql/wal-archive
+plakar backup -onto <snapshot> postgres+wal:///var/lib/postgresql/wal-archive
+```
+
+Files are stored under `/wal/`:
+
+- the segments named at or after `last_wal` (`.partial` and compressed
+  `.gz`, `.bz2`, `.xz`, `.lz4`, `.zst` included).  `last_wal` itself is
+  taken again, as it may have been captured before it was complete;
+- every `.history` and `.backup` file, needed to follow a timeline switch.
+
+Anything else in the directory (temporary files, subdirectories) is skipped.
+
+The directory is read locally: Plakar must run on the PostgreSQL host, or
+see the archive through a shared mount.  Use one archive directory per
+cluster: segment names do not identify the cluster.
+
+### Prerequisites
+
+The server needs `archive_mode = on` (a restart) and an `archive_command`
+that writes each segment under its final name only once it is complete, for
+instance:
+
+```
+archive_mode = on
+archive_timeout = 60
+archive_command = 'if [ -f /var/lib/postgresql/wal-archive/%f ]; then cmp -s %p /var/lib/postgresql/wal-archive/%f; else cp %p /var/lib/postgresql/wal-archive/%f.tmp && mv /var/lib/postgresql/wal-archive/%f.tmp /var/lib/postgresql/wal-archive/%f; fi'
+```
+
+### Importer options (`postgres+wal://`)
+
+The location is the archive directory, `postgres+wal:///path/to/archive`.
+A relative path is resolved against the current directory.  There are no
+other options.
+
+---
+
 ## Manifest
 
-Every snapshot written by this integration contains a `/manifest.json` record
-(schema version 2) that is written **before** the backup data begins.  It
-captures the cluster state at the moment the backup was initiated.
+Every snapshot written by this integration, except `postgres+wal://`
+snapshots, contains a `/manifest.json` record (schema version 2) that is
+written **before** the backup data begins.  It captures the cluster state at
+the moment the backup was initiated.
 
 Top-level fields include the server version, host, port, `pg_dump_version`
 (logical backups only), `cluster_system_identifier` (unique cluster ID from

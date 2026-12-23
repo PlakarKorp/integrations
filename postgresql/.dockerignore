@@ -2,6 +2,7 @@
 postgresqlImporter
 postgresqlExporter
 postgresqlBinImporter
+postgresqlWALImporter
 postgresqlAWSImporter
 postgresqlAWSExporter
 *.ptar

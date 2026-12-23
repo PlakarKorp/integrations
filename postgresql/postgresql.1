@@ -7,7 +7,8 @@
 .Sh DESCRIPTION
 The
 .Nm
-integration package provides two independent backup strategies for PostgreSQL.
+integration package provides two independent backup strategies for PostgreSQL,
+and a WAL archive backup for point-in-time recovery.
 .Bl -tag -width "postgres+bin://"
 .It Li postgres://
 Logical backup and restore using
@@ -21,6 +22,11 @@ Produces portable, version-independent SQL dumps.
 Physical backup using
 .Xr pg_basebackup 1 .
 Streams a binary copy of the entire PostgreSQL data directory.
+Restore is performed by any file-restore connector.
+.It Li postgres+wal://
+Backup of the directory where
+.Li archive_command
+stores WAL segments.
 Restore is performed by any file-restore connector.
 .El
 .Sh LOGICAL BACKUP
@@ -361,7 +367,9 @@ Alternative to
 .Ar ssl_root_cert .
 .El
 .Sh MANIFEST
-Every snapshot produced by this integration contains a
+Every snapshot produced by this integration, except
+.Li postgres+wal://
+snapshots, contains a
 .Pa /manifest.json
 record (schema version 2) written before the backup data begins.
 It captures the cluster state at the moment the backup was initiated.
@@ -574,6 +582,63 @@ Inline PEM content of the root CA certificate.
 Alternative to
 .Ar ssl_root_cert .
 .El
+.Sh WAL ARCHIVE
+.Ss How it works
+The source connector backs up the local directory where the server's
+.Li archive_command
+stores WAL segments.
+Together with a
+.Li postgres+bin://
+snapshot, these segments allow point-in-time recovery.
+.Pp
+The first backup takes the whole directory.
+Each snapshot records
+.Li last_wal ,
+the newest segment it covers, in its metadata.
+A backup with
+.Fl onto Ar snapshot
+keeps the files of that snapshot and adds the files archived since its
+.Li last_wal .
+.Pp
+Files are stored under
+.Li wal/ :
+.Bl -bullet -compact
+.It
+the segments named at or after
+.Li last_wal ,
+including
+.Li .partial
+and compressed
+.Pq .gz, .bz2, .xz, .lz4, .zst
+files.
+.Li last_wal
+itself is taken again, as it may have been captured before it was
+complete;
+.It
+every
+.Li .history
+and
+.Li .backup
+file, needed to follow a timeline switch.
+.El
+.Pp
+Anything else in the directory is skipped.
+.Pp
+The directory is read locally: Plakar must run on the PostgreSQL host, or
+see the archive through a shared mount.
+Use one archive directory per cluster: segment names do not identify the
+cluster.
+.Ss Prerequisites
+The server needs
+.Li archive_mode = on
+and an
+.Li archive_command
+that writes each segment under its final name only once it is complete.
+.Ss Source options
+The location is the archive directory,
+.Li postgres+wal:///path/to/archive .
+A relative path is resolved against the current directory.
+There are no other options.
 .Sh EXAMPLES
 Back up a single database:
 .Bd -literal -offset indent
@@ -604,6 +669,13 @@ Physical backup of the entire cluster:
 .Bd -literal -offset indent
 $ plakar source add mypg postgres+bin://replicator:secret@db.example.com
 $ plakar backup @mypg
+.Ed
+.Pp
+Back up the WAL archive, then the segments archived since:
+.Bd -literal -offset indent
+$ plakar source add mywal postgres+wal:///var/lib/postgresql/wal-archive
+$ plakar backup @mywal
+$ plakar backup -onto <snapid> @mywal
 .Ed
 .Pp
 Restore a physical backup to a local directory and start with Docker:

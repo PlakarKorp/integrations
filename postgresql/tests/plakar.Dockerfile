@@ -25,6 +25,7 @@ RUN set -e && \
     go build -o postgresqlImporter    ./plugin/importer && \
     go build -o postgresqlExporter    ./plugin/exporter && \
     go build -o postgresqlBinImporter ./plugin/binimporter && \
+    go build -o postgresqlWALImporter ./plugin/walimporter && \
     go build -o postgresqlAWSImporter ./plugin/awsimporter && \
     go build -o postgresqlAWSExporter ./plugin/awsexporter && \
     PTAR="postgresql_v0.0.1_$(go env GOOS)_$(go env GOARCH).ptar" && \
