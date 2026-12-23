@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -108,6 +109,7 @@ func (c *Client) SnapshotVolume(ctx context.Context, volumeID string, cleanup *C
 		VolumeID: volumeID,
 		Name:     name,
 		Force:    true, // required for in-use volumes; the snapshot is crash-consistent
+		Metadata: c.withTempMetadata(nil),
 	}).Extract()
 	if err != nil {
 		return nil, fmt.Errorf("snapshot volume %q: %w", volumeID, err)
@@ -133,6 +135,7 @@ func (c *Client) CreateVolumeFromSnapshot(ctx context.Context, snap *snapshots.S
 		SnapshotID: snap.ID,
 		Name:       name,
 		Size:       snap.Size,
+		Metadata:   c.withTempMetadata(nil),
 	}, nil).Extract()
 	if err != nil {
 		return nil, fmt.Errorf("create volume from snapshot %q: %w", snap.ID, err)
@@ -152,6 +155,30 @@ func (c *Client) CreateVolumeFromSnapshot(ctx context.Context, snap *snapshots.S
 // volume_id the Cinder volume that snapshot is of,
 func logTempVolume(id, name string, deps ...string) {
 	log.Printf("openstack: created temporary volume %s %s %s", field("id", id), field("name", name), strings.Join(deps, " "))
+}
+
+// withTempMetadata returns md with the openstack_temporary_metadata pair
+// added, for a resource we create and delete again. md is left untouched.
+func (c *Client) withTempMetadata(md map[string]string) map[string]string {
+	if len(c.tempMetadata) == 0 {
+		return md
+	}
+	out := maps.Clone(md)
+	if out == nil {
+		out = make(map[string]string, len(c.tempMetadata))
+	}
+	maps.Copy(out, c.tempMetadata)
+	return out
+}
+
+// tempTags returns the openstack_temporary_metadata pair as a key=value
+// Glance tag, or nil if unset.
+func (c *Client) tempTags() []string {
+	var tags []string
+	for k, v := range c.tempMetadata {
+		tags = append(tags, k+"="+v)
+	}
+	return tags
 }
 
 // field formats one key="value" pair of a log line.
@@ -178,8 +205,10 @@ func (c *Client) UploadVolumeImage(ctx context.Context, tmp *volumes.Volume, cle
 	// Cinder before 2025.1 (LP#2144550) sends Glance properties={} when the
 	// source's only custom image key is reserved, e.g. signature_verified, and
 	// Glance rejects it. A marker on our own temp volume keeps it non-empty.
+	// Cinder copies this image metadata into the image's properties, which is
+	// how the image gets the temporary metadata.
 	if err := volumes.SetImageMetadata(ctx, block, tmp.ID, volumes.ImageMetadataOpts{
-		Metadata: map[string]string{"plakar_backup": "true"},
+		Metadata: c.withTempMetadata(map[string]string{"plakar_backup": "true"}),
 	}).ExtractErr(); err != nil {
 		return nil, fmt.Errorf("mark temporary volume %q: %w", tmp.ID, err)
 	}
@@ -526,8 +555,10 @@ func requiredSizeGiB(bytes int64) int {
 
 // UploadTempImage uploads r to a new private image and waits for it to become
 // active. properties is set on the image as-is, e.g. to carry over the
-// cinder_encryption_key_id of an encrypted source volume. It deletes the
-// image on failure.
+// cinder_encryption_key_id of an encrypted source volume. The temporary
+// metadata goes in a tag, not a property: Cinder and Nova copy an image's
+// properties onto the volumes and servers made from it, which the user keeps.
+// It deletes the image on failure.
 func (c *Client) UploadTempImage(ctx context.Context, name string, r io.Reader, diskFormat string, properties map[string]string) (*images.Image, error) {
 	image, err := c.glance()
 	if err != nil {
@@ -541,6 +572,7 @@ func (c *Client) UploadTempImage(ctx context.Context, name string, r io.Reader, 
 		DiskFormat:      diskFormat,
 		Visibility:      &visibility,
 		Properties:      properties,
+		Tags:            c.tempTags(),
 	}).Extract()
 	if err != nil {
 		return nil, fmt.Errorf("create image %q: %w", name, err)
@@ -701,6 +733,7 @@ func restoreVolumeOpts(src *volumes.Volume) (volumes.CreateOpts, error) {
 func (c *Client) CreateTempVolumeFromImage(ctx context.Context, imageID string, opts volumes.CreateOpts, cleanup *Cleanup) (*volumes.Volume, error) {
 	opts.ImageID = imageID
 	opts.Name = tmpPrefix + imageID
+	opts.Metadata = c.withTempMetadata(opts.Metadata)
 	tmp, err := c.createVolume(ctx, opts)
 	if err != nil {
 		return nil, err
