@@ -53,11 +53,15 @@ func TestParseSpawnOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, instance.SpawnOptions{NICMode: instance.NICModePreserve}, got)
 
-	got, err = instance.ParseSpawnOptions(map[string]string{"sr_uuid": vmUUID, "network_adapter_restore_mode": "remove", "vm_name": "web-02", "start_vm": "true"})
+	got, err = instance.ParseSpawnOptions(map[string]string{"sr_uuid": vmUUID, "network_adapter_restore_mode": "remove", "vm_name": "web-02", "start_vm": "true", "restore_mac_address": "false"})
 	require.NoError(t, err)
-	assert.Equal(t, instance.SpawnOptions{SRUUID: vmUUID, NICMode: instance.NICModeRemove, VMName: "web-02", StartVM: true}, got)
+	assert.Equal(t, instance.SpawnOptions{SRUUID: vmUUID, NICMode: instance.NICModeRemove, VMName: "web-02", StartVM: true, NewMACs: true}, got)
 
-	for name, value := range map[string]string{"sr_uuid": "Local storage", "network_adapter_restore_mode": "disconnected", "start_vm": "maybe"} {
+	got, err = instance.ParseSpawnOptions(map[string]string{"restore_mac_address": "true"})
+	require.NoError(t, err)
+	assert.False(t, got.NewMACs)
+
+	for name, value := range map[string]string{"restore_mac_address": "maybe", "sr_uuid": "Local storage", "network_adapter_restore_mode": "disconnected", "start_vm": "maybe"} {
 		_, err = instance.ParseSpawnOptions(map[string]string{name: value})
 		assert.ErrorContains(t, err, name)
 	}

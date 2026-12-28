@@ -240,6 +240,28 @@ func TestSpawnKeepsAVMThatDoesNotStart(t *testing.T) {
 	}
 }
 
+func TestSpawnWithNewMACs(t *testing.T) {
+	sim, prod := drPool(t)
+	files := backup(t, map[string]any{"other_config": map[string]string{"mac_seed": "seed", "owner": "ops"}})
+	// The MAC XAPI generates from the seed of the original.
+	require.NoError(t, spawnVM(context.Background(), t, sim, map[string]string{
+		"/.vm-config.json": files["/.vm-config.json"],
+		"/.nics.json":      strings.Replace(files["/.nics.json"], "aa:bb:cc:dd:ee:ff", "", 1),
+		"/.disks.json":     "[]",
+	}, nil))
+	original := sim.Record(sim.Record(prod.Ref)["VIFs"].([]any)[0].(string))["MAC"].(string)
+	files["/.nics.json"] = strings.Replace(files["/.nics.json"], "aa:bb:cc:dd:ee:ff", original, 1)
+	sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{MAC: original, Network: prod.Object}}}) // runs
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, map[string]string{"restore_mac_address": "false", "start_vm": "true"}))
+
+	vm := sim.Record(sim.CallsTo("VM.start")[0][0].(string))
+	mac := sim.Record(vm["VIFs"].([]any)[0].(string))["MAC"]
+	assert.NotEmpty(t, mac)
+	assert.NotEqual(t, original, mac)
+	assert.Equal(t, "ops", vm["other_config"].(map[string]any)["owner"])
+}
+
 func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {
 	files := backup(t, nil)
 	sim, _ := drPool(t)

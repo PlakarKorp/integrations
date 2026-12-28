@@ -13,8 +13,8 @@ type VIFService struct {
 	objects[VIFRecord]
 }
 
-// Create adds a NIC to vm, on network, with everything else as in vif.Raw:
-// MAC, device, MTU, locking mode, ...
+// Create adds a NIC to vm, on network, with the MAC of vif and everything else
+// as in vif.Raw: device, MTU, locking mode, ... XAPI generates an empty MAC.
 func (s VIFService) Create(ctx context.Context, vm VMRef, network NetworkRef, vif VIFRecord) (VIFRef, error) {
 	var record map[string]any
 	if err := json.Unmarshal(vif.Raw, &record); err != nil {
@@ -25,6 +25,7 @@ func (s VIFService) Create(ctx context.Context, vm VMRef, network NetworkRef, vi
 	}
 	record["VM"] = vm
 	record["network"] = network
+	record["MAC"] = vif.MAC
 	var ref VIFRef
 	err := s.rpc.Call(ctx, "VIF.create", &ref, record)
 	return ref, err

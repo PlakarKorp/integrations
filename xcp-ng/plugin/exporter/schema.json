@@ -15,6 +15,11 @@
       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
       "description": "SR for the disks of a new VM; the pool's default SR if not set"
     },
+    "restore_mac_address": {
+      "type": "boolean",
+      "default": true,
+      "description": "Keep the MACs of the original on a new VM; XCP-ng generates new ones if false"
+    },
     "vm_name": {
       "type": "string",
       "minLength": 1,
@@ -29,7 +34,7 @@
       "type": "string",
       "enum": ["preserve", "remove"],
       "default": "preserve",
-      "description": "NICs of a new VM: preserve recreates them with their MAC, and fails if a network is not on the pool, by UUID or by name; remove restores the VM without NICs"
+      "description": "NICs of a new VM: preserve recreates them, and fails if a network is not on the pool, by UUID or by name; remove restores the VM without NICs"
     },
     "xapi_url": {
       "type": "string",
