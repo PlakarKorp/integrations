@@ -1,0 +1,330 @@
+package instance_test
+
+import (
+	"context"
+	"io"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PlakarKorp/integration-sdk"
+	"github.com/PlakarKorp/integrations/xcp-ng/instance"
+	"github.com/PlakarKorp/integrations/xcp-ng/xapi/simulator"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	diskFile = "/block-storage/disk-0/disk.raw"
+	dataFile = "/block-storage/disk-1/disk.raw"
+)
+
+// backup returns the files of a backup of a VM with two disks, a CD drive
+// and a NIC on network "prod". record overrides fields of the VM.
+func backup(t *testing.T, record map[string]any) map[string]string {
+	t.Helper()
+	sim := simulator.New(t)
+	fields := map[string]any{
+		"VCPUs_max":       4,
+		"HVM_boot_params": map[string]string{"order": "c", "firmware": "uefi"},
+		"NVRAM":           map[string]string{"EFI-variables": "vars"},
+		"affinity":        sim.Master.Ref,
+		"bios_strings":    map[string]string{"bios-vendor": "Dell Inc.", "bios-version": "", "oem-1": "Xen"},
+	}
+	maps.Copy(fields, record)
+	vm := sim.AddVM(simulator.VM{
+		NameLabel: "web-01",
+		Disks:     []simulator.Disk{{NameLabel: "root", Contents: []byte(diskContents)}, {NameLabel: "data", Contents: []byte("data")}},
+		CDs:       []simulator.CD{{}},
+		VIFs:      []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: sim.AddNetwork(simulator.Network{NameLabel: "prod"}).Object}},
+		Record:    fields,
+	})
+	imp := newImporter(t, sim, vm.UUID)
+	files, err := runImport(imp)
+	require.NoError(t, err)
+	require.NoError(t, imp.Close(context.Background()))
+	return files
+}
+
+// spawnVM restores files to a new VM, with params changed by edit, sending
+// them in path order as plakar 1.1.8 does. Later versions send the files at
+// the root first.
+func spawnVM(ctx context.Context, t *testing.T, sim *simulator.Simulator, files map[string]string, edit map[string]string) error {
+	t.Helper()
+	p := params(sim, "spawn", simulator.Password)
+	maps.Copy(p, edit)
+	exp, err := instance.NewExporter(ctx, &integration.Options{}, "xcp-ng-instance", p)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, exp.Close(context.Background())) }()
+
+	names := slices.Sorted(maps.Keys(files))
+	records := make(chan *integration.Record, len(names))
+	for _, name := range names {
+		records <- &integration.Record{
+			Pathname: name,
+			FileInfo: integration.FileInfo{Lname: path.Base(name), Lsize: int64(len(files[name])), Lmode: 0o600},
+			Reader:   io.NopCloser(strings.NewReader(files[name])),
+		}
+	}
+	close(records)
+	results := make(chan *integration.Result, len(names))
+	return exp.Export(ctx, nil, records, results)
+}
+
+// drPool is a pool that has never seen the VM, with a network of the same
+// name.
+func drPool(t *testing.T) (*simulator.Simulator, simulator.NetworkObjects) {
+	t.Helper()
+	instance.SetRetryDelay(t, 0)
+	sim := simulator.New(t)
+	return sim, sim.AddNetwork(simulator.Network{NameLabel: "prod"})
+}
+
+func requireNothingLeft(t *testing.T, sim *simulator.Simulator) {
+	t.Helper()
+	require.Empty(t, sim.Refs("VM"))
+	require.Empty(t, sim.Refs("VDI"))
+	require.Empty(t, sim.Refs("task"))
+}
+
+func TestSpawn(t *testing.T) {
+	sim, prod := drPool(t)
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), nil))
+
+	require.Len(t, sim.Refs("VM"), 1)
+	vm := sim.Record(sim.Refs("VM")[0])
+	assert.Equal(t, "web-01", vm["name_label"])
+	assert.Equal(t, "Halted", vm["power_state"])
+	assert.EqualValues(t, 4, vm["VCPUs_max"])
+	assert.Equal(t, map[string]any{"order": "c", "firmware": "uefi"}, vm["HVM_boot_params"])
+	assert.Equal(t, map[string]any{"EFI-variables": "vars"}, vm["NVRAM"])
+	assert.Equal(t, map[string]any{"bios-vendor": "Dell Inc."}, vm["bios_strings"])
+	assert.Equal(t, simulator.NullRef, vm["affinity"])
+
+	vbds := vm["VBDs"].([]any)
+	require.Len(t, vbds, 2)
+	for i, want := range []struct {
+		name, contents string
+		bootable       bool
+	}{{"root", diskContents, true}, {"data", "data", false}} {
+		vbd := sim.Record(vbds[i].(string))
+		vdi := vbd["VDI"].(string)
+		assert.Equal(t, string(rune('0'+i)), vbd["userdevice"])
+		assert.Equal(t, want.bootable, vbd["bootable"])
+		assert.Equal(t, want.name, sim.Record(vdi)["name_label"])
+		assert.Equal(t, want.contents, string(sim.Contents(vdi)))
+	}
+
+	vifs := vm["VIFs"].([]any)
+	require.Len(t, vifs, 1)
+	vif := sim.Record(vifs[0].(string))
+	assert.Equal(t, "aa:bb:cc:dd:ee:ff", vif["MAC"])
+	assert.Equal(t, prod.Ref, vif["network"])
+}
+
+func TestSpawnOnTheChosenSR(t *testing.T) {
+	sim, _ := drPool(t)
+	sr := sim.AddSR(simulator.SR{NameLabel: "dr"})
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), map[string]string{"sr_uuid": sr.UUID}))
+
+	require.Len(t, sim.Record(sr.Ref)["VDIs"], 2)
+}
+
+func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {
+	files := backup(t, nil)
+	sim, _ := drPool(t)
+	_, rest, _ := strings.Cut(files["/.nics.json"], `"network": {`)
+	_, rest, _ = strings.Cut(rest, `"uuid": "`)
+	uuid, _, _ := strings.Cut(rest, `"`)
+	original := sim.AddNetwork(simulator.Network{NameLabel: "renamed", Record: map[string]any{"uuid": uuid}})
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, nil))
+
+	require.Len(t, sim.Record(original.Ref)["VIFs"], 1)
+}
+
+func TestSpawnWithoutNICs(t *testing.T) {
+	sim := simulator.New(t) // no network "prod"
+	files := backup(t, nil)
+	files["/nics.json"] = files["/.nics.json"] // where older backups have it
+	delete(files, "/.nics.json")
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, map[string]string{"network_adapter_restore_mode": "remove"}))
+
+	require.Empty(t, sim.Record(sim.Refs("VM")[0])["VIFs"])
+}
+
+// Whatever stands in the way is reported before a disk is written, all at
+// once.
+func TestSpawnChecksFirst(t *testing.T) {
+	files := backup(t, nil)
+	without := func(name string) map[string]string {
+		out := maps.Clone(files)
+		delete(out, name)
+		return out
+	}
+	for name, tc := range map[string]struct {
+		files   map[string]string
+		setup   func(*simulator.Simulator)
+		wantErr []string
+	}{
+		"missing network and sr, and a vtpm": {
+			files: backup(t, map[string]any{"VTPMs": []string{"OpaqueRef:vtpm"}}),
+			setup: func(sim *simulator.Simulator) {
+				sim.Update(sim.Refs("pool")[0], map[string]any{"default_SR": simulator.NullRef})
+			},
+			wantErr: []string{"virtual TPM", `no network "prod"`, "network_adapter_restore_mode=remove", "sr_uuid"},
+		},
+		"ambiguous network": {
+			files: files,
+			setup: func(sim *simulator.Simulator) {
+				sim.AddNetwork(simulator.Network{NameLabel: "prod"})
+				sim.AddNetwork(simulator.Network{NameLabel: "prod"})
+			},
+			wantErr: []string{`2 networks are named "prod"`},
+		},
+		"no nics":      {files: without("/.nics.json"), wantErr: []string{"/.nics.json", "network_adapter_restore_mode=remove"}},
+		"no vm config": {files: without("/.vm-config.json"), wantErr: []string{"/.vm-config.json"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim := simulator.New(t)
+			if tc.setup != nil {
+				tc.setup(sim)
+			}
+			err := spawnVM(context.Background(), t, sim, tc.files, nil)
+			for _, want := range tc.wantErr {
+				require.ErrorContains(t, err, want)
+			}
+			assert.Empty(t, sim.CallsTo("VDI.create"))
+			requireNothingLeft(t, sim)
+		})
+	}
+}
+
+func TestSpawnLeavesNothingBehindOnError(t *testing.T) {
+	files := backup(t, nil)
+	with := func(name, contents string) map[string]string {
+		out := maps.Clone(files)
+		out[name] = contents
+		return out
+	}
+	noContents := maps.Clone(files)
+	delete(noContents, dataFile)
+
+	for name, tc := range map[string]struct {
+		files   map[string]string
+		fail    string // the call that fails
+		wantErr string
+	}{
+		"disk cut short":        {files: with(dataFile, "da"), wantErr: dataFile},
+		"disk without contents": {files: noContents, wantErr: "disk 1 has no contents"},
+		"unknown file":          {files: with("/block-storage/disk-1/disk.vhd", ""), wantErr: "not part of a vm backup"},
+		"vm":                    {files: files, fail: "VM.create"},
+		"bios strings":          {files: files, fail: "VM.set_bios_strings"},
+		"vbd":                   {files: files, fail: "VBD.create"},
+		"vif":                   {files: files, fail: "VIF.create"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim, _ := drPool(t)
+			if tc.fail != "" {
+				sim.Fail(tc.fail, simulator.Always, "INTERNAL_ERROR", "boom")
+				tc.wantErr = "boom"
+			}
+			err := spawnVM(context.Background(), t, sim, tc.files, nil)
+			require.ErrorContains(t, err, tc.wantErr)
+			requireNothingLeft(t, sim)
+		})
+	}
+}
+
+func TestSpawnCleansUpWhenCancelled(t *testing.T) {
+	sim, _ := drPool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	sim.Intercept("VBD.create", func(params []any, next simulator.Handler) (any, error) {
+		cancel()
+		return next(params)
+	})
+
+	err := spawnVM(ctx, t, sim, backup(t, nil), nil)
+
+	require.ErrorIs(t, err, context.Canceled)
+	requireNothingLeft(t, sim)
+}
+
+// slowClose is a disk that takes until the end of the test to close, as the
+// SDK does for one that was not read to its end.
+type slowClose struct {
+	io.Reader
+	closed <-chan struct{}
+}
+
+func (r slowClose) Close() error {
+	<-r.closed
+	return nil
+}
+
+func TestSpawnFailsWithoutReadingTheRestOfTheDisk(t *testing.T) {
+	sim := simulator.New(t)
+	exp := newExporter(t, sim, "spawn")
+	closed := make(chan struct{})
+	defer close(closed)
+	records := make(chan *integration.Record, 2)
+	records <- &integration.Record{Pathname: "/block-storage/disk-0/.METADATA.json", Reader: io.NopCloser(strings.NewReader("{}"))}
+	records <- &integration.Record{Pathname: diskFile, Reader: slowClose{strings.NewReader("disk"), closed}}
+	done := make(chan error, 1)
+
+	go func() { done <- exp.Export(context.Background(), nil, records, make(chan *integration.Result, 2)) }()
+
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "/.vm-config.json")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the export waits for the disk to close")
+	}
+}
+
+// Plakar closes a cancelled exporter without waiting for Export.
+func TestCloseLetsTheSpawnCleanUp(t *testing.T) {
+	sim, _ := drPool(t)
+	exp, err := instance.NewExporter(context.Background(), &integration.Options{}, "xcp-ng-instance", params(sim, "spawn", simulator.Password))
+	require.NoError(t, err)
+	files := backup(t, nil)
+	disk, contents := io.Pipe()
+	records := make(chan *integration.Record, 4)
+	for _, name := range []string{"/.vm-config.json", "/.nics.json", "/block-storage/disk-0/.METADATA.json"} {
+		records <- &integration.Record{Pathname: name, Reader: io.NopCloser(strings.NewReader(files[name]))}
+	}
+	records <- &integration.Record{Pathname: diskFile, Reader: disk}
+	done := make(chan error, 1)
+	go func() { done <- exp.Export(context.Background(), nil, records, make(chan *integration.Result, 4)) }()
+	_, err = io.WriteString(contents, "raw") // returns once the upload reads it
+	require.NoError(t, err)
+	require.NotEmpty(t, sim.Refs("VDI"))
+	time.AfterFunc(50*time.Millisecond, func() { _ = contents.CloseWithError(io.ErrUnexpectedEOF) })
+
+	require.NoError(t, exp.Close(context.Background()))
+
+	require.Error(t, <-done)
+	requireNothingLeft(t, sim)
+}
+
+func TestSpawnReportsWhatItCouldNotCleanUp(t *testing.T) {
+	sim, _ := drPool(t)
+	sim.Fail("VM.create", 1, "INTERNAL_ERROR", "boom")
+	sim.Fail("VDI.destroy", simulator.Always, "VDI_IN_USE", "OpaqueRef:x", "destroy")
+
+	err := spawnVM(context.Background(), t, sim, backup(t, nil), nil)
+
+	require.ErrorContains(t, err, "boom")
+	require.ErrorContains(t, err, "remove by hand")
+}
+
+func TestSpawnPing(t *testing.T) {
+	sim := simulator.New(t)
+	require.NoError(t, newExporter(t, sim, "spawn").Ping(context.Background()))
+}

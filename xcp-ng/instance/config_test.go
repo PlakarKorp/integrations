@@ -34,6 +34,35 @@ func TestParseLocationRejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestParseRestoreLocation(t *testing.T) {
+	for location, want := range map[string]string{
+		"xcp-ng-instance://spawn":     "",
+		"xcp-ng-instance://" + vmUUID: vmUUID,
+	} {
+		got, err := instance.ParseRestoreLocation(location)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+	// A forgotten uuid must not create a VM.
+	_, err := instance.ParseRestoreLocation("xcp-ng-instance://")
+	assert.Error(t, err)
+}
+
+func TestParseSpawnOptions(t *testing.T) {
+	got, err := instance.ParseSpawnOptions(map[string]string{})
+	require.NoError(t, err)
+	assert.Equal(t, instance.SpawnOptions{NICMode: instance.NICModePreserve}, got)
+
+	got, err = instance.ParseSpawnOptions(map[string]string{"sr_uuid": vmUUID, "network_adapter_restore_mode": "remove"})
+	require.NoError(t, err)
+	assert.Equal(t, instance.SpawnOptions{SRUUID: vmUUID, NICMode: instance.NICModeRemove}, got)
+
+	for name, value := range map[string]string{"sr_uuid": "Local storage", "network_adapter_restore_mode": "disconnected"} {
+		_, err = instance.ParseSpawnOptions(map[string]string{name: value})
+		assert.ErrorContains(t, err, name)
+	}
+}
+
 func validParams() map[string]string {
 	return map[string]string{
 		"xapi_url":      "https://xcp.example.com",
