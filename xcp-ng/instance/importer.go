@@ -26,8 +26,10 @@ const (
 	vmConfigPath = "/.vm-config.json"
 	// vmMetadataPath holds the metadata-only XVA of the VM.
 	vmMetadataPath = "/.vm-metadata-export.xva"
-	// nicsPath holds the VM's NICs, for a restore to recreate them.
-	nicsPath = "/nics.json"
+	// nicsPath holds the VM's NICs, for a restore to recreate them. Its dot
+	// matters: plakar 1.1.8 restores in path order, and a restore needs the
+	// NICs before the first disk.
+	nicsPath = "/.nics.json"
 )
 
 type Importer struct {

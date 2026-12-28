@@ -32,7 +32,7 @@ func TestImportBacksUpNICs(t *testing.T) {
 		Network map[string]any `json:"network"`
 		PIF     map[string]any `json:"pif"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(got["/nics.json"]), &nics))
+	require.NoError(t, json.Unmarshal([]byte(got["/.nics.json"]), &nics))
 	require.Len(t, nics, 2)
 
 	// By device, the source VM's MAC, and every field XAPI sent.
@@ -59,7 +59,7 @@ func TestImportBacksUpNoNICs(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, imp.Close(context.Background()))
 
-	assert.JSONEq(t, "[]", got["/nics.json"])
+	assert.JSONEq(t, "[]", got["/.nics.json"])
 }
 
 func TestImportFailsWhenNICCannotBeRead(t *testing.T) {
