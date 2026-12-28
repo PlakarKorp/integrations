@@ -27,3 +27,19 @@ func TestSRGetRecord(t *testing.T) {
 	require.Equal(t, "ext", sr.Type)
 	require.Equal(t, map[string]string{"devserial": "scsi-1"}, sr.SMConfig)
 }
+
+func TestSRFreeSpace(t *testing.T) {
+	api := xenapi.New(rpcFunc(func(method string, params []any) string {
+		require.Equal(t, []any{xenapi.SRRef("OpaqueRef:sr-1")}, params)
+		if method == "SR.get_physical_size" {
+			return `"1000"`
+		}
+		require.Equal(t, "SR.get_physical_utilisation", method)
+		return `300`
+	}))
+
+	free, err := api.SR.FreeSpace(context.Background(), "OpaqueRef:sr-1")
+	require.NoError(t, err)
+
+	require.EqualValues(t, 700, free)
+}

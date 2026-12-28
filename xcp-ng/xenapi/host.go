@@ -13,6 +13,8 @@ type PoolService struct {
 type PoolRecord struct {
 	UUID   string  `json:"uuid"`
 	Master HostRef `json:"master"`
+	// DefaultSR is null if the pool has none.
+	DefaultSR SRRef `json:"default_SR"`
 }
 
 // Get returns the pool. A XAPI database holds exactly one.
