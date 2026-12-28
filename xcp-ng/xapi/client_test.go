@@ -422,6 +422,20 @@ func TestTransferURLCarriesSession(t *testing.T) {
 	}, u.Query())
 }
 
+func TestHostTransferURL(t *testing.T) {
+	srv := newServer(t, loginThen([]string{"OpaqueRef:s1"}, nil))
+	c := loggedIn(t, srv)
+
+	u, err := c.HostTransferURL("10.0.0.2", "import_raw_vdi", url.Values{"vdi": {"vdi-uuid"}})
+	require.NoError(t, err)
+
+	// Same scheme, port and session, other host.
+	base, _, _ := strings.Cut(u.String(), "?")
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	require.Equal(t, "https://10.0.0.2:"+port+"/import_raw_vdi", base)
+	require.Equal(t, url.Values{"vdi": {"vdi-uuid"}, "session_id": {"OpaqueRef:s1"}}, u.Query())
+}
+
 func TestTransferURLRequiresLogin(t *testing.T) {
 	srv := newServer(t, func(rpcRequest) (any, []string) { return nil, nil })
 
