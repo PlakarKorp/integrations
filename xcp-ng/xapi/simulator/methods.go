@@ -201,13 +201,19 @@ func (s *Simulator) taskCreate(_ string, params []any) (any, error) {
 	return s.add("task", fields), nil
 }
 
+// taskDestroy removes the task once it is finished. As XAPI does, it leaves
+// a pending one in place and answers as if it had worked.
 func (s *Simulator) taskDestroy(_ string, params []any) (any, error) {
 	ref, err := stringParam(params, 0)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.get("task", ref); err != nil {
+	task, err := s.get("task", ref)
+	if err != nil {
 		return nil, err
+	}
+	if task.str("status") == "pending" {
+		return "", nil
 	}
 	s.remove(ref)
 	return "", nil
