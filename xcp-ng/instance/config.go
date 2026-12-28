@@ -49,6 +49,8 @@ const (
 	// NICModePreserve recreates every NIC, and fails if one of their
 	// networks is missing.
 	NICModePreserve NICMode = "preserve"
+	// NICModeDisconnected recreates every NIC, but lets no traffic through.
+	NICModeDisconnected NICMode = "disconnected"
 	// NICModeRemove restores the VM without NICs.
 	NICModeRemove NICMode = "remove"
 )
@@ -86,9 +88,9 @@ func ParseSpawnOptions(params map[string]string) (SpawnOptions, error) {
 	switch opts.NICMode {
 	case "":
 		opts.NICMode = NICModePreserve
-	case NICModePreserve, NICModeRemove:
+	case NICModePreserve, NICModeDisconnected, NICModeRemove:
 	default:
-		return SpawnOptions{}, fmt.Errorf("%s must be %s or %s, got %q", nicModeParam, NICModePreserve, NICModeRemove, opts.NICMode)
+		return SpawnOptions{}, fmt.Errorf("%s must be %s, %s or %s, got %q", nicModeParam, NICModePreserve, NICModeDisconnected, NICModeRemove, opts.NICMode)
 	}
 	return opts, nil
 }

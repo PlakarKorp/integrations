@@ -13,8 +13,11 @@ type VIFService struct {
 	objects[VIFRecord]
 }
 
-// Create adds a NIC to vm, on network, with the MAC of vif and everything else
-// as in vif.Raw: device, MTU, locking mode, ... XAPI generates an empty MAC.
+// LockingModeDisabled is the VIF.locking_mode that drops all traffic.
+const LockingModeDisabled = "disabled"
+
+// Create adds a NIC to vm, on network, with the MAC and locking mode of vif and
+// everything else as in vif.Raw: device, MTU, ... XAPI generates an empty MAC.
 func (s VIFService) Create(ctx context.Context, vm VMRef, network NetworkRef, vif VIFRecord) (VIFRef, error) {
 	var record map[string]any
 	if err := json.Unmarshal(vif.Raw, &record); err != nil {
@@ -26,6 +29,7 @@ func (s VIFService) Create(ctx context.Context, vm VMRef, network NetworkRef, vi
 	record["VM"] = vm
 	record["network"] = network
 	record["MAC"] = vif.MAC
+	record["locking_mode"] = vif.LockingMode
 	var ref VIFRef
 	err := s.rpc.Call(ctx, "VIF.create", &ref, record)
 	return ref, err
@@ -44,6 +48,7 @@ type VIFRecord struct {
 	MTU         xapi.Int64        `json:"MTU"`
 	Network     NetworkRef        `json:"network"`
 	OtherConfig map[string]string `json:"other_config"`
+	LockingMode string            `json:"locking_mode"`
 	// CurrentlyAttached is true while the VM runs.
 	CurrentlyAttached bool `json:"currently_attached"`
 }

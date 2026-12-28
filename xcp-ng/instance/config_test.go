@@ -61,7 +61,7 @@ func TestParseSpawnOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, got.NewMACs)
 
-	for name, value := range map[string]string{"restore_mac_address": "maybe", "sr_uuid": "Local storage", "network_adapter_restore_mode": "disconnected", "start_vm": "maybe"} {
+	for name, value := range map[string]string{"restore_mac_address": "maybe", "sr_uuid": "Local storage", "network_adapter_restore_mode": "quarantine", "start_vm": "maybe"} {
 		_, err = instance.ParseSpawnOptions(map[string]string{name: value})
 		assert.ErrorContains(t, err, name)
 	}

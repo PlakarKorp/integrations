@@ -32,9 +32,9 @@
     },
     "network_adapter_restore_mode": {
       "type": "string",
-      "enum": ["preserve", "remove"],
+      "enum": ["preserve", "disconnected", "remove"],
       "default": "preserve",
-      "description": "NICs of a new VM: preserve recreates them, and fails if a network is not on the pool, by UUID or by name; remove restores the VM without NICs"
+      "description": "NICs of a new VM: preserve recreates them, and fails if a network is not on the pool, by UUID or by name; disconnected does the same, but blocks all their traffic; remove restores the VM without NICs"
     },
     "xapi_url": {
       "type": "string",

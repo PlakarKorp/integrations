@@ -262,6 +262,20 @@ func TestSpawnWithNewMACs(t *testing.T) {
 	assert.Equal(t, "ops", vm["other_config"].(map[string]any)["owner"])
 }
 
+func TestSpawnWithDisconnectedNICs(t *testing.T) {
+	sim, prod := drPool(t)
+	original := sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: prod.Object}}}) // runs
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), map[string]string{"network_adapter_restore_mode": "disconnected", "start_vm": "true"}))
+
+	vm := sim.Record(sim.CallsTo("VM.start")[0][0].(string))
+	vif := sim.Record(vm["VIFs"].([]any)[0].(string))
+	assert.Equal(t, "disabled", vif["locking_mode"])
+	assert.Equal(t, "aa:bb:cc:dd:ee:ff", vif["MAC"])
+	assert.Equal(t, prod.Ref, vif["network"])
+	assert.Equal(t, "network_default", sim.Record(original.VIFs[0].Ref)["locking_mode"])
+}
+
 func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {
 	files := backup(t, nil)
 	sim, _ := drPool(t)

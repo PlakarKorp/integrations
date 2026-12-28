@@ -193,7 +193,7 @@ func (s *spawn) findNetworks(ctx context.Context) error {
 // checkMACs fails if starting the VM would put a MAC twice on a network:
 // XAPI lets it happen.
 func (s *spawn) checkMACs(ctx context.Context) error {
-	if !s.opts.StartVM || s.opts.NewMACs || len(s.networks) == 0 {
+	if !s.opts.StartVM || s.opts.NewMACs || s.opts.NICMode != NICModePreserve {
 		return nil
 	}
 	vifs, err := s.api.VIF.GetAllRecords(ctx)
@@ -327,6 +327,9 @@ func (s *spawn) finish(ctx context.Context) error {
 		vif := s.nics[i].VIF
 		if s.opts.NewMACs {
 			vif.MAC = ""
+		}
+		if s.opts.NICMode == NICModeDisconnected {
+			vif.LockingMode = xenapi.LockingModeDisabled
 		}
 		if _, err := s.api.VIF.Create(ctx, s.vm, network, vif); err != nil {
 			return fmt.Errorf("create nic %s: %w", vif.Device, err)
