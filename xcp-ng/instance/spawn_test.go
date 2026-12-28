@@ -135,6 +135,14 @@ func TestSpawnOnTheChosenSR(t *testing.T) {
 	require.Len(t, sim.Record(sr.Ref)["VDIs"], 2)
 }
 
+func TestSpawnWithAnotherName(t *testing.T) {
+	sim, _ := drPool(t)
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), map[string]string{"vm_name": `web-01 "rehearsal"`}))
+
+	require.Equal(t, `web-01 "rehearsal"`, sim.Record(sim.Refs("VM")[0])["name_label"])
+}
+
 func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {
 	files := backup(t, nil)
 	sim, _ := drPool(t)

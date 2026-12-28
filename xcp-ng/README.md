@@ -53,7 +53,7 @@ plakar destination add dr xcp-ng-instance://spawn xapi_url=https://pool-master x
 plakar at @store restore -to @dr <snapshot>:/
 ```
 
-The VM is left halted. It has the name, MACs and addresses of the original,
+The VM is left halted. It has the MACs and addresses of the original,
 so check that one is off before starting it. If the restore fails, the new VM
 and its disks are removed.
 
@@ -69,6 +69,7 @@ their `other_config`. Remove them by hand.
 | `xapi_url` | URL of the pool master, e.g. `https://xcp.example.com` |
 | `xapi_username`, `xapi_password` | XAPI credentials |
 | `sr_uuid` | SR for the disks; the pool's default SR if not set |
+| `vm_name` | Name of the new VM; the original's name if not set |
 | `network_adapter_restore_mode` | `preserve` (default) recreates the NICs with their MAC, and fails if a network is not on the pool, by UUID or by a name only one network has. `remove` restores the VM without NICs |
 | `tls_insecure_no_verify` | Disable TLS certificate verification (default `false`); for testing only |
 | `insecure` | Allow an `http://` `xapi_url`, which sends the password in cleartext (default `false`); for testing only |

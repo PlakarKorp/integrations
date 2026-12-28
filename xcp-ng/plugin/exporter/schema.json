@@ -15,6 +15,11 @@
       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
       "description": "SR for the disks of a new VM; the pool's default SR if not set"
     },
+    "vm_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of a new VM; the original's name if not set"
+    },
     "network_adapter_restore_mode": {
       "type": "string",
       "enum": ["preserve", "remove"],

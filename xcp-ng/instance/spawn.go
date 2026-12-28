@@ -253,6 +253,11 @@ func (s *spawn) finish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.opts.VMName != "" {
+		if record["name_label"], err = json.Marshal(s.opts.VMName); err != nil {
+			return fmt.Errorf("encode vm name: %w", err)
+		}
+	}
 	if s.vm, err = s.api.VM.Create(ctx, record); err != nil {
 		return fmt.Errorf("create vm: %w", err)
 	}
