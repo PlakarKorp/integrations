@@ -173,6 +173,15 @@ func TestVMSetBIOSStrings(t *testing.T) {
 	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1"), map[string]string{"bios-vendor": "Xen"}}, rpc.params)
 }
 
+func TestVMStart(t *testing.T) {
+	rpc := &fakeRPC{}
+
+	require.NoError(t, xenapi.New(rpc).VM.Start(context.Background(), "OpaqueRef:vm-1"))
+
+	require.Equal(t, "VM.start", rpc.method)
+	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1"), false, false}, rpc.params)
+}
+
 func TestVMDestroy(t *testing.T) {
 	rpc := &fakeRPC{}
 
