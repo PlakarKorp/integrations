@@ -16,7 +16,11 @@ const session = "OpaqueRef:secret-session"
 
 // endpoint points transfers at a test server, as *xapi.Client does at the
 // pool master.
-type endpoint struct{ base string }
+type endpoint struct {
+	transfer.Endpoint // for what downloads do not use
+
+	base string
+}
 
 func (e endpoint) TransferURL(path string, query url.Values) (*url.URL, error) {
 	u, err := url.Parse(e.base + "/" + path)
