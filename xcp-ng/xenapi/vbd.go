@@ -1,5 +1,7 @@
 package xenapi
 
+import "context"
+
 type VBDService struct {
 	objects[VBDRecord]
 }
@@ -10,6 +12,29 @@ const (
 	VBDTypeCD     = "CD"
 	VBDTypeFloppy = "Floppy"
 )
+
+// Create plugs vbd.VDI into slot vbd.Userdevice of vbd.VM, both existing.
+func (s VBDService) Create(ctx context.Context, vbd VBDRecord) (VBDRef, error) {
+	otherConfig := vbd.OtherConfig
+	if otherConfig == nil {
+		otherConfig = map[string]string{}
+	}
+	var ref VBDRef
+	err := s.rpc.Call(ctx, "VBD.create", &ref, map[string]any{
+		"VM":                   vbd.VM,
+		"VDI":                  vbd.VDI,
+		"userdevice":           vbd.Userdevice,
+		"bootable":             vbd.Bootable,
+		"mode":                 vbd.Mode,
+		"type":                 vbd.Type,
+		"unpluggable":          vbd.Unpluggable,
+		"empty":                vbd.VDI.IsNull(),
+		"other_config":         otherConfig,
+		"qos_algorithm_type":   "",
+		"qos_algorithm_params": map[string]string{},
+	})
+	return ref, err
+}
 
 // VBDRecord holds the VBD.get_record fields we use.
 type VBDRecord struct {
