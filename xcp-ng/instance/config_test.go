@@ -67,6 +67,26 @@ func TestParseSpawnOptions(t *testing.T) {
 	}
 }
 
+func TestParseNetworkMapping(t *testing.T) {
+	const other = "11111111-2222-3333-4444-555555555555"
+	got, err := instance.ParseSpawnOptions(map[string]string{"network_mapping": "VLAN=20 - prod=" + vmUUID + ", " + vmUUID + "=" + other})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"VLAN=20 - prod": vmUUID, vmUUID: other}, got.NetworkMapping)
+
+	for name, value := range map[string]string{
+		"no target":         "prod",
+		"target by name":    "prod=dr",
+		"no source":         "=" + vmUUID,
+		"trailing comma":    "prod=" + vmUUID + ",",
+		"same source twice": "prod=" + vmUUID + ",prod=" + other,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := instance.ParseSpawnOptions(map[string]string{"network_mapping": value})
+			assert.ErrorContains(t, err, "network_mapping")
+		})
+	}
+}
+
 func validParams() map[string]string {
 	return map[string]string{
 		"xapi_url":      "https://xcp.example.com",
