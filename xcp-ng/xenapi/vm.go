@@ -41,6 +41,7 @@ type VMRecord struct {
 
 	VBDs         []VBDRef        `json:"VBDs"`
 	VIFs         []VIFRef        `json:"VIFs"`
+	VTPMs        []string        `json:"VTPMs"`
 	GuestMetrics GuestMetricsRef `json:"guest_metrics"`
 
 	VCPUsMax         xapi.Int64 `json:"VCPUs_max"`
@@ -82,6 +83,22 @@ func (s VMService) Snapshot(ctx context.Context, vm VMRef, name string) (VMRef, 
 	var ref VMRef
 	err := s.rpc.Call(ctx, "VM.snapshot", &ref, vm, name)
 	return ref, err
+}
+
+// Create adds a halted VM without drives or NICs from a VM record. XAPI wants
+// most fields to be there, sets the uuid itself and ignores what does not
+// describe the VM, such as its power state.
+func (s VMService) Create(ctx context.Context, record map[string]json.RawMessage) (VMRef, error) {
+	var ref VMRef
+	err := s.rpc.Call(ctx, "VM.create", &ref, record)
+	return ref, err
+}
+
+// SetBIOSStrings sets the BIOS strings of a VM that has none. XAPI refuses
+// empty values and keys other than bios-*, system-*, baseboard-* and
+// enclosure-asset-tag.
+func (s VMService) SetBIOSStrings(ctx context.Context, vm VMRef, strings map[string]string) error {
+	return s.rpc.Call(ctx, "VM.set_bios_strings", nil, vm, strings)
 }
 
 // Destroy removes the VM object. Its VDIs are left behind: destroy them
