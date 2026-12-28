@@ -32,8 +32,8 @@ var diskPathRe = regexp.MustCompile(`^/block-storage/disk-([0-9]+)/(\.METADATA\.
 var settableBIOSStrings = regexp.MustCompile(`^(bios|system|baseboard)-|^enclosure-asset-tag$`)
 
 // spawn creates a new VM from a backup, on a pool that may never have seen
-// the original. The VM is left halted: the original may still be running,
-// with the same MACs and addresses.
+// the original. The VM is left halted unless asked otherwise: the original
+// may still be running, with the same MACs and addresses.
 type spawn struct {
 	api      *xenapi.Client
 	transfer *transfer.HTTP
@@ -48,7 +48,8 @@ type spawn struct {
 	staging  *Staging
 	networks []xenapi.NetworkRef // of each of nics, none to leave them out
 
-	vm xenapi.VMRef
+	vm       xenapi.VMRef
+	restored bool // vm is complete, and stays whatever happens next
 }
 
 type spawnDisk struct {
@@ -60,7 +61,7 @@ type spawnDisk struct {
 func (s *spawn) run(ctx context.Context, records <-chan *integration.Record, results chan<- *integration.Result) (err error) {
 	s.disks = map[string]*spawnDisk{}
 	defer func() {
-		if err != nil {
+		if err != nil && !s.restored {
 			// A cancelled restore must still clean up.
 			if cleanupErr := s.cleanup(context.WithoutCancel(ctx)); cleanupErr != nil {
 				err = fmt.Errorf("%w; %w", err, cleanupErr)
@@ -73,7 +74,10 @@ func (s *spawn) run(ctx context.Context, records <-chan *integration.Record, res
 			return ctx.Err()
 		case record, ok := <-records:
 			if !ok {
-				return s.finish(ctx)
+				if err := s.finish(ctx); err != nil {
+					return err
+				}
+				return s.start(ctx)
 			}
 			if err := s.restore(ctx, record); err != nil {
 				err = fmt.Errorf("%s: %w", record.Pathname, err)
@@ -150,6 +154,8 @@ func (s *spawn) check(ctx context.Context) error {
 	}
 	if err := s.findNetworks(ctx); err != nil {
 		problems = append(problems, err)
+	} else if err := s.checkMACs(ctx); err != nil {
+		problems = append(problems, err)
 	}
 	staging, err := NewStaging(ctx, s.api, s.transfer, s.opts.SRUUID)
 	if err != nil {
@@ -180,6 +186,32 @@ func (s *spawn) findNetworks(ctx context.Context) error {
 	}
 	if len(problems) > 0 {
 		problems = append(problems, fmt.Errorf("set %s=%s to restore without nics", nicModeParam, NICModeRemove))
+	}
+	return joinLine(problems)
+}
+
+// checkMACs fails if starting the VM would put a MAC twice on a network:
+// XAPI lets it happen.
+func (s *spawn) checkMACs(ctx context.Context) error {
+	if !s.opts.StartVM || len(s.networks) == 0 {
+		return nil
+	}
+	vifs, err := s.api.VIF.GetAllRecords(ctx)
+	if err != nil {
+		return fmt.Errorf("list nics: %w", err)
+	}
+	var problems []error
+	for i, network := range s.networks {
+		mac := s.nics[i].VIF.MAC
+		for _, vif := range vifs {
+			if vif.CurrentlyAttached && vif.Network == network && strings.EqualFold(vif.MAC, mac) {
+				problems = append(problems, fmt.Errorf("mac %s is in use by a running vm on network %q", mac, s.nics[i].Network.NameLabel))
+				break
+			}
+		}
+	}
+	if len(problems) > 0 {
+		problems = append(problems, errors.New("stop that vm, or restore without start_vm"))
 	}
 	return joinLine(problems)
 }
@@ -287,6 +319,7 @@ func (s *spawn) finish(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("get vm: %w", err)
 	}
+	s.restored = true
 	log.Printf("xcp-ng: restored vm %s as %s (%s), halted", s.config.UUID, created.UUID, created.NameLabel)
 	return nil
 }
@@ -309,6 +342,23 @@ func (s *spawn) checkDisks() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("disks %s of the vm are not in the backup", strings.Join(missing, ", "))
 	}
+	return nil
+}
+
+// start starts the restored VM if asked to.
+func (s *spawn) start(ctx context.Context) error {
+	if !s.opts.StartVM {
+		return nil
+	}
+	// The original may have been started during the transfer.
+	err := s.checkMACs(ctx)
+	if err == nil {
+		err = s.api.VM.Start(ctx, s.vm)
+	}
+	if err != nil {
+		return fmt.Errorf("the vm is restored, but not started: %w", err)
+	}
+	log.Printf("xcp-ng: started the restored vm")
 	return nil
 }
 

@@ -8,7 +8,7 @@
     "location": {
       "type": "string",
       "pattern": "^xcp-ng-instance://(spawn|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
-      "description": "xcp-ng-instance://spawn to restore to a new VM, left halted, or xcp-ng-instance://<vm-uuid> to restore onto that VM (not implemented yet)"
+      "description": "xcp-ng-instance://spawn to restore to a new VM, or xcp-ng-instance://<vm-uuid> to restore onto that VM (not implemented yet)"
     },
     "sr_uuid": {
       "type": "string",
@@ -19,6 +19,11 @@
       "type": "string",
       "minLength": 1,
       "description": "Name of a new VM; the original's name if not set"
+    },
+    "start_vm": {
+      "type": "boolean",
+      "default": false,
+      "description": "Start a new VM once it is restored; refused if a running VM on one of its networks has the same MAC"
     },
     "network_adapter_restore_mode": {
       "type": "string",
