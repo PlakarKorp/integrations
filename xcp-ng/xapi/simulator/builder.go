@@ -1,7 +1,7 @@
 package simulator
 
 import (
-	"crypto/rand"
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 )
@@ -333,8 +333,12 @@ func (s *Simulator) linkVIF(vifRef string) {
 
 // randomMAC returns a locally administered unicast MAC, as XAPI generates.
 func randomMAC() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:]) // never fails
+	return seededMAC(newUUID())
+}
+
+// seededMAC returns the same MAC for the same seed, as XAPI does.
+func seededMAC(seed string) string {
+	b := sha256.Sum256([]byte(seed))
 	b[0] = b[0]&0xfc | 0x02
 	return fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5])
 }

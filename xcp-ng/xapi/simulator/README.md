@@ -84,7 +84,7 @@ intercepted too, to stub it until it lands.
 | `VM.create` | a halted VM from a record, without drives, VIFs or BIOS strings. A missing required field fails with `INTERNAL_ERROR`; `uuid`, `power_state` and other fields that do not describe the VM are ignored, refs are not checked |
 | `VM.set_bios_strings` | `INVALID_VALUE` on an empty value or a key XAPI does not let users set, `VM_BIOS_STRINGS_ALREADY_SET` the second time |
 | `VM.start` | runs the VM and attaches its drives and VIFs. `VM_BAD_POWER_STATE` unless halted |
-| `VBD.create`, `VIF.create` | `DEVICE_ALREADY_EXISTS` on a taken slot, `HANDLE_INVALID` on an unknown VM, VDI or network, `INTERNAL_ERROR` on a missing field |
+| `VBD.create`, `VIF.create` | `DEVICE_ALREADY_EXISTS` on a taken slot, `HANDLE_INVALID` on an unknown VM, VDI or network, `INTERNAL_ERROR` on a missing field. A VIF with an empty MAC gets one derived from its slot and the `mac_seed` in the `other_config` of its VM, which `VM.create` adds if it is not there |
 | `VM.destroy` | removes the VM, its VBDs and VIFs, leaves VDIs. `VM_BAD_POWER_STATE` unless halted or suspended |
 | `VDI.create` | an empty disk of `virtual_size`, not rounded up as an SR may do. `HANDLE_INVALID` on an unknown SR |
 | `VDI.destroy` | removes the VDI and its VBDs. `VDI_IN_USE` if one is attached |
