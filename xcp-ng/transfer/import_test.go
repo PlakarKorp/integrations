@@ -93,10 +93,9 @@ func TestImportRawVDIWaitsForACutShortUploadToEnd(t *testing.T) {
 	sim := simulator.New(t)
 	h, vdi := newDisk(t, sim, sim.LocalSR, 8)
 	ended := false
-	sim.InterceptHTTP("import_raw_vdi", func(w http.ResponseWriter, r *http.Request, next http.Handler) {
-		next.ServeHTTP(w, r)
+	sim.InterceptHTTP("import_raw_vdi", func(_ http.ResponseWriter, r *http.Request, _ http.Handler) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		task := r.URL.Query().Get("task_id")
-		sim.Update(task, map[string]any{"status": "pending"})
 		time.AfterFunc(50*time.Millisecond, func() {
 			sim.Update(task, map[string]any{"status": "failure"})
 		})
