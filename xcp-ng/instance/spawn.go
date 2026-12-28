@@ -236,7 +236,7 @@ func joinLine(errs []error) error {
 // findNetwork returns the network the user chose, else the network itself on
 // the pool it is from, else the only one of the same name.
 func (s *spawn) findNetwork(ctx context.Context, network xenapi.NetworkRecord) (xenapi.NetworkRef, error) {
-	if uuid := cmp.Or(s.opts.NetworkMapping[network.UUID], s.opts.NetworkMapping[network.NameLabel]); uuid != "" {
+	if uuid := cmp.Or(s.opts.RecoveryNetwork, s.opts.NetworkMapping[network.UUID], s.opts.NetworkMapping[network.NameLabel]); uuid != "" {
 		ref, err := s.api.Network.GetByUUID(ctx, uuid)
 		if err != nil {
 			return "", fmt.Errorf("find network %s, to use for %q: %w", uuid, network.NameLabel, err)

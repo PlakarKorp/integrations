@@ -39,9 +39,10 @@ func ParseRestoreLocation(location string) (string, error) {
 }
 
 const (
-	nicModeParam = "network_adapter_restore_mode"
-	macParam     = "restore_mac_address"
-	mappingParam = "network_mapping"
+	nicModeParam  = "network_adapter_restore_mode"
+	macParam      = "restore_mac_address"
+	mappingParam  = "network_mapping"
+	recoveryParam = "network_recovery_uuid"
 )
 
 // NICMode says what a restore does with the NICs of the VM.
@@ -67,6 +68,9 @@ type SpawnOptions struct {
 	// NetworkMapping is the UUID of the network to use, by the UUID or name
 	// of the original one.
 	NetworkMapping map[string]string
+	// RecoveryNetwork is the UUID of the network for all NICs, whatever
+	// their original one and NetworkMapping.
+	RecoveryNetwork string
 	// VMName is the name of the new VM, the original's if empty.
 	VMName string
 	// StartVM starts the VM once it is restored.
@@ -94,6 +98,13 @@ func ParseSpawnOptions(params map[string]string) (SpawnOptions, error) {
 			return SpawnOptions{}, err
 		}
 		opts.NewMACs = !restoreMACs
+	}
+	opts.RecoveryNetwork = params[recoveryParam]
+	if opts.RecoveryNetwork != "" && !uuidRe.MatchString(opts.RecoveryNetwork) {
+		return SpawnOptions{}, fmt.Errorf("invalid %s %q", recoveryParam, opts.RecoveryNetwork)
+	}
+	if opts.RecoveryNetwork != "" && opts.NICMode == NICModeRemove {
+		return SpawnOptions{}, fmt.Errorf("%s is meaningless with %s=%s", recoveryParam, nicModeParam, NICModeRemove)
 	}
 	switch opts.NICMode {
 	case "":

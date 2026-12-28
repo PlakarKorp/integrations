@@ -292,6 +292,18 @@ func TestSpawnOnAnotherNetwork(t *testing.T) {
 	require.Len(t, sim.CallsTo("VDI.create"), created)
 }
 
+func TestSpawnOnTheRecoveryNetwork(t *testing.T) {
+	sim, prod := drPool(t)
+	recovery := sim.AddNetwork(simulator.Network{NameLabel: "recovery"})
+	sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: prod.Object}}}) // the original, running
+	params := map[string]string{"network_recovery_uuid": recovery.UUID, "network_mapping": "prod=" + prod.UUID, "start_vm": "true"}
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), params))
+
+	require.Len(t, sim.Record(recovery.Ref)["VIFs"], 1)
+	require.Len(t, sim.Record(prod.Ref)["VIFs"], 1)
+}
+
 func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {
 	files := backup(t, nil)
 	sim, _ := drPool(t)

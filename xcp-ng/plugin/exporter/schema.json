@@ -20,6 +20,11 @@
       "minLength": 1,
       "description": "Networks to use instead of the original ones, as <original uuid or name>=<uuid on the pool>, separated by commas"
     },
+    "network_recovery_uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "Recovery or quarantine network for all the NICs of a new VM, whatever their original one and network_mapping"
+    },
     "restore_mac_address": {
       "type": "boolean",
       "default": true,
