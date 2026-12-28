@@ -287,7 +287,14 @@ func (p *FSExporter) symlink(record *integration.Record, pathname string) error 
 
 func (p *FSExporter) hardlink(record *integration.Record, pathname string) error {
 	fileinfo := record.FileInfo
-	key := fmt.Sprintf("%d:%d", fileinfo.Dev(), fileinfo.Ino())
+
+	// hash all know metadata about a file.  the inode itself is not enough
+	// because the backup could have been made while the data was changing
+	// and so inodes could be reused.
+	mtime := fileinfo.ModTime()
+	key := fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d.%d", fileinfo.Dev(), fileinfo.Ino(),
+		fileinfo.Uid(), fileinfo.Gid(), uint32(fileinfo.Mode()), fileinfo.Size(),
+		mtime.Unix(), mtime.Nanosecond())
 
 	v, err, _ := p.hlCreate.Do(key, func() (any, error) {
 		if v, ok := p.hlCanon.Load(key); ok {
