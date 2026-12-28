@@ -26,6 +26,20 @@ func TestVMCreate(t *testing.T) {
 	assert.Empty(t, got["VIFs"])
 }
 
+func TestVMStart(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{}}, Record: map[string]any{"power_state": "Halted"}})
+	session := login(t, sim)
+
+	result[string](t, sim, "VM.start", session, vm.Ref, false, false)
+
+	assert.Equal(t, "Running", sim.Record(vm.Ref)["power_state"])
+	assert.Equal(t, true, sim.Record(vm.VIFs[0].Ref)["currently_attached"])
+
+	_, desc := call(t, sim, "VM.start", session, vm.Ref, false, false)
+	assert.Equal(t, []string{"VM_BAD_POWER_STATE", vm.Ref, "halted", "running"}, desc)
+}
+
 func TestVMSetBIOSStrings(t *testing.T) {
 	sim, vm := pool(t)
 	session := login(t, sim)

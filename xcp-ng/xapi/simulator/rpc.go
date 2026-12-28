@@ -72,6 +72,7 @@ var methods = map[string]method{
 	"VM.snapshot":                 {arity: 2, fn: (*Simulator).vmSnapshot},
 	"VM.destroy":                  {arity: 1, fn: (*Simulator).vmDestroy},
 	"VM.create":                   {arity: 1, fn: (*Simulator).vmCreate},
+	"VM.start":                    {arity: 3, fn: (*Simulator).vmStart},
 	"VM.set_bios_strings":         {arity: 2, fn: (*Simulator).vmSetBIOSStrings},
 	"VBD.create":                  {arity: 1, fn: (*Simulator).vbdCreate},
 	"VIF.create":                  {arity: 1, fn: (*Simulator).vifCreate},

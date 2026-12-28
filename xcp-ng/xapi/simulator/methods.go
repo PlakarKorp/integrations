@@ -95,6 +95,27 @@ func (s *Simulator) snapshotVDI(srcRef string, src *object, now string) string {
 	return ref
 }
 
+// vmStart boots the VM and attaches its drives and VIFs.
+func (s *Simulator) vmStart(_ string, params []any) (any, error) {
+	ref, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := s.get("VM", ref)
+	if err != nil {
+		return nil, err
+	}
+	if state := vm.str("power_state"); state != "Halted" {
+		return nil, Error{"VM_BAD_POWER_STATE", ref, "halted", strings.ToLower(state)}
+	}
+	vm.fields["power_state"] = "Running"
+	vm.fields["resident_on"] = s.Master.Ref
+	for _, device := range slices.Concat(vm.refs("VBDs"), vm.refs("VIFs")) {
+		s.objects[device].fields["currently_attached"] = true
+	}
+	return "", nil
+}
+
 // vmDestroy removes the VM, its VBDs and its VIFs. VDIs stay: XAPI leaves
 // disks to VDI.destroy.
 func (s *Simulator) vmDestroy(_ string, params []any) (any, error) {
