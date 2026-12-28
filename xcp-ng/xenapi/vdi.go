@@ -10,6 +10,39 @@ type VDIService struct {
 	objects[VDIRecord]
 }
 
+// NewVDI describes a disk for Create.
+type NewVDI struct {
+	NameLabel       string
+	NameDescription string
+	SR              SRRef
+	// VirtualSize is a minimum: the SR may round it up.
+	VirtualSize int64
+	OtherConfig map[string]string
+}
+
+// Create adds an empty, writable disk, attached to no VM.
+func (s VDIService) Create(ctx context.Context, vdi NewVDI) (VDIRef, error) {
+	otherConfig := vdi.OtherConfig
+	if otherConfig == nil {
+		otherConfig = map[string]string{}
+	}
+	var ref VDIRef
+	err := s.rpc.Call(ctx, "VDI.create", &ref, map[string]any{
+		"name_label":       vdi.NameLabel,
+		"name_description": vdi.NameDescription,
+		"SR":               vdi.SR,
+		"virtual_size":     vdi.VirtualSize,
+		"type":             "user",
+		"sharable":         false,
+		"read_only":        false,
+		"other_config":     otherConfig,
+		"xenstore_data":    map[string]string{},
+		"sm_config":        map[string]string{},
+		"tags":             []string{},
+	})
+	return ref, err
+}
+
 // Destroy removes the VDI and its data.
 func (s VDIService) Destroy(ctx context.Context, vdi VDIRef) error {
 	return s.rpc.Call(ctx, "VDI.destroy", nil, vdi)
