@@ -192,6 +192,8 @@ func (s *Store) Create(ctx context.Context, config []byte) error {
 }
 
 func (s *Store) Open(ctx context.Context) ([]byte, error) {
+	const maxConfigSize = 1 << 20
+
 	r, err := s.sendRequest(ctx, "GET", "/", nil, nil, 0)
 	if err != nil {
 		return nil, err
@@ -202,7 +204,15 @@ func (s *Store) Open(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("%s", errorBody(r))
 	}
 
-	return io.ReadAll(r.Body)
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxConfigSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigSize {
+		return nil, fmt.Errorf("CONFIG larger than %d bytes", maxConfigSize)
+	}
+
+	return data, nil
 }
 
 func (s *Store) Close(ctx context.Context) error {
@@ -233,16 +243,44 @@ func (s *Store) List(ctx context.Context, res integration.StorageResource, flag 
 			return
 		}
 
-		var ret []integration.StorageResourceEntry
-		if err := json.NewDecoder(r.Body).Decode(&ret); err != nil {
-			yield(nil, err)
+		// decode each entry, one by one, without materalizing the
+		// whole list.
+		const maxEntrySize = 64 << 10
+
+		body := &io.LimitedReader{R: r.Body, N: maxEntrySize}
+		dec := json.NewDecoder(body)
+
+		tok, err := dec.Token()
+		if err != nil {
+			yield(nil, fmt.Errorf("invalid listing: %w", err))
+			return
+		}
+		if tok == nil {
+			return // null is an empty list
+		}
+		if tok != json.Delim('[') {
+			yield(nil, fmt.Errorf("invalid listing: unexpected %v", tok))
 			return
 		}
 
-		for i := range ret {
-			if !yield(&ret[i], nil) {
+		for {
+			body.N = maxEntrySize
+			if !dec.More() {
+				break
+			}
+
+			var entry integration.StorageResourceEntry
+			if err := dec.Decode(&entry); err != nil {
+				yield(nil, fmt.Errorf("invalid listing: %w", err))
 				return
 			}
+			if !yield(&entry, nil) {
+				return
+			}
+		}
+
+		if _, err := dec.Token(); err != nil {
+			yield(nil, fmt.Errorf("truncated listing: %w", err))
 		}
 	}
 }
