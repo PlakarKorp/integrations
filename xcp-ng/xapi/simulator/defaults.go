@@ -51,7 +51,17 @@ func vmDefaults() map[string]any {
 		"PV_ramdisk":    "",
 		"PV_args":       "",
 		"NVRAM":         map[string]any{},
-		"bios_strings":  map[string]any{},
+
+		"PV_bootloader_args":     "",
+		"PV_legacy_args":         "",
+		"PCI_bus":                "",
+		"user_version":           1,
+		"actions_after_shutdown": "destroy",
+		"actions_after_reboot":   "restart",
+		"actions_after_crash":    "restart",
+		"recommendations":        "",
+		"VTPMs":                  []any{},
+		"bios_strings":           map[string]any{},
 	}
 }
 
