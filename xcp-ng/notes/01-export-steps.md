@@ -72,16 +72,20 @@ The first usable restore, and the DR one. The VM is created halted.
 
 - `xcp-ng-instance://spawn` as the location, as openstack does: `ParseLocation`, the schema, and no
   VM uuid check on this path
-- try by hand first: `VM.create` from `/.vm-config.json`, or `import_metadata` with the XVA we already
-  back up. We lean towards `VM.create`: the XVA describes VDIs and SRs a DR pool does not have
+- tried by hand first: `VM.create` from `/.vm-config.json` keeps everything but the BIOS strings, which
+  have their own call. `import_metadata` with the XVA we back up only works with `force`, and then drops
+  the disks and the NIC
 - target SR as an option, else the pool's default SR. Check it has room for the
   disks' virtual sizes before writing
 - stage each disk into a new VDI, tagged `other_config["plakar-restore"]` so leftovers can be found
 - once all disks are in: create the VM with its vCPUs, memory, boot params, platform, NVRAM and BIOS
   strings, then the VBDs with their original `userdevice`, `mode` and `bootable`
 - drop what belongs to the old pool: affinity, `resident_on`, every other ref
-- NICs from `/nics.json`: same network uuid if it exists, else warn and create the VM without that NIC.
-  MACs are kept
+- NICs from `/.nics.json`: same network uuid if it exists, else the only network of the same name, else
+  fail. `network_adapter_restore_mode=remove`, named as in vmware, restores without NICs: losing them is
+  a choice, never a warning. MACs are kept
+- networks, SR and vTPM are checked before anything is written, and reported all at once. Room on the SR
+  is checked disk by disk: a disk's size arrives with the disk
 - fail if any disk is missing. Restoring a single disk is not supported
 - on failure: destroy the VM and the VDIs we created
 - simulator: `VM.create`, `VBD.create`, `VIF.create`
@@ -92,7 +96,7 @@ The first usable restore, and the DR one. The VM is created halted.
 ## Step 3: spawn options for DR
 
 - network mapping: attach to a chosen network when the original does not exist
-- NIC modes `preserve`, `disconnected` (`locking_mode=disabled`?), `remove`
+- NIC mode `disconnected` (`locking_mode=disabled`?), next to `preserve` and `remove`
 - quarantine: one replacement network for all NICs, for a VM that may be infected
 - option for the VM name; option to start it after the restore (default false)
 - host affinity: only if someone asks
