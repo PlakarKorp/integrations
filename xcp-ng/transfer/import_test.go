@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/transfer"
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
@@ -83,6 +84,32 @@ func TestImportRawVDIReportsReadError(t *testing.T) {
 	err := h.ImportRawVDI(context.Background(), vdi, 8, io.MultiReader(strings.NewReader("disk"), iotest.ErrReader(broken)))
 
 	require.ErrorIs(t, err, broken)
+	require.Empty(t, sim.Refs("task"))
+}
+
+// The caller destroys the disk next, which XAPI refuses while it is still
+// busy with the upload.
+func TestImportRawVDIWaitsForACutShortUploadToEnd(t *testing.T) {
+	sim := simulator.New(t)
+	h, vdi := newDisk(t, sim, sim.LocalSR, 8)
+	ended := false
+	sim.InterceptHTTP("import_raw_vdi", func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		next.ServeHTTP(w, r)
+		task := r.URL.Query().Get("task_id")
+		sim.Update(task, map[string]any{"status": "pending"})
+		time.AfterFunc(50*time.Millisecond, func() {
+			sim.Update(task, map[string]any{"status": "failure"})
+		})
+	})
+	sim.Intercept("task.destroy", func(params []any, next simulator.Handler) (any, error) {
+		ended = sim.Record(params[0].(string))["status"] == "failure"
+		return next(params)
+	})
+
+	err := h.ImportRawVDI(context.Background(), vdi, 8, strings.NewReader("disk"))
+
+	require.ErrorIs(t, err, transfer.ErrSizeMismatch)
+	require.True(t, ended, "the task was destroyed while pending")
 	require.Empty(t, sim.Refs("task"))
 }
 
@@ -183,6 +210,7 @@ func TestImportRawVDIKeepsSessionOutOfErrors(t *testing.T) {
 	var session string
 	sim.InterceptHTTP("import_raw_vdi", func(_ http.ResponseWriter, r *http.Request, _ http.Handler) {
 		session = r.URL.Query().Get("session_id")
+		sim.Update(r.URL.Query().Get("task_id"), map[string]any{"status": "failure"})
 		panic(http.ErrAbortHandler) // drops the connection
 	})
 

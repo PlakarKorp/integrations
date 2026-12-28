@@ -90,9 +90,17 @@ func (h *HTTP) get(ctx context.Context, path string, query url.Values) (io.ReadC
 	return resp.Body, nil
 }
 
+// httpError is an answer other than 200: XAPI is done with the request.
+type httpError struct {
+	status  int
+	message string
+}
+
+func (e *httpError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.status, e.message) }
+
 func statusError(resp *http.Response) error {
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	return &httpError{status: resp.StatusCode, message: strings.TrimSpace(string(msg))}
 }
 
 // redact drops the URL, which carries the session ref, from a request

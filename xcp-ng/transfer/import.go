@@ -17,6 +17,8 @@ import (
 const (
 	taskPollInterval = 500 * time.Millisecond
 	taskTimeout      = time.Minute
+	// abortTimeout is how long XAPI gets to notice an upload was cut short.
+	abortTimeout = 10 * time.Second
 )
 
 // ImportRawVDI writes the size bytes of r to the VDI, from its start. It
@@ -34,7 +36,7 @@ func (h *HTTP) ImportRawVDI(ctx context.Context, vdi xenapi.VDIRef, size int64, 
 	return nil
 }
 
-func (h *HTTP) importRawVDI(ctx context.Context, vdi xenapi.VDIRecord, size int64, r io.Reader) error {
+func (h *HTTP) importRawVDI(ctx context.Context, vdi xenapi.VDIRecord, size int64, r io.Reader) (err error) {
 	if size <= 0 || size > int64(vdi.VirtualSize) {
 		return fmt.Errorf("%w: %d bytes for a disk of %d", ErrSizeMismatch, size, vdi.VirtualSize)
 	}
@@ -47,7 +49,18 @@ func (h *HTTP) importRawVDI(ctx context.Context, vdi xenapi.VDIRecord, size int6
 		return err
 	}
 	// Tasks we create are ours to remove, however the import went.
-	defer func() { _ = h.api.Task.Destroy(context.WithoutCancel(ctx), task) }()
+	defer func() {
+		ctx := context.WithoutCancel(ctx)
+		var refused *httpError
+		if err != nil && !errors.As(err, &refused) {
+			// XAPI may still be on it: it would ignore the destroy, and
+			// refuse to destroy the disk.
+			ctx, cancel := context.WithTimeout(ctx, abortTimeout)
+			_ = h.waitTask(ctx, task)
+			cancel()
+		}
+		_ = h.api.Task.Destroy(ctx, task)
+	}()
 
 	body := &uploadBody{r: r, remaining: size}
 	putErr := h.put(ctx, host, "import_raw_vdi", url.Values{
