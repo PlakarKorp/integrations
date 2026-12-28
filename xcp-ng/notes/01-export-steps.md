@@ -1,0 +1,150 @@
+# Export step plan
+
+Splits the exporter part of `00-master-plan.md` into steps.
+Based on `integration/xcp-ng` at 1fd0fc10, xapi 26.1.11 sources and the lab pool (XCP-ng 8.3).
+
+## Problem
+
+Backup works end to end on a real pool. Restore does not exist: `instance/exporter.go` logs in,
+checks the import metadata and returns `ErrRestoreNotImplemented`.
+
+The target is disaster recovery first: spawn the backup as a new VM, on a pool that may not be the one
+it came from. In-place restore onto the original VM comes after, and must leave that VM as it was when
+it fails. XAPI makes this harder than it looks:
+
+- **`import_raw_vdi` answers 200 before it reads the body.** The outcome is only in the task, so we
+  pass our own `task_id` and check it. With Go's client the call returns as soon as the 200 is in, and
+  closing the response at that point cuts the upload short. A half-written disk looks like a success.
+- **An upload smaller than the disk succeeds**, and one that is larger fails with a bare `VDI_IO_ERROR`.
+  We have to check the size ourselves.
+- **It redirects with a 302** when the pool master cannot see the SR. Go replays a 302'd PUT as a GET
+  without a body, and our stream cannot be rewound. We have to pick the right host before sending.
+- **It refuses `Transfer-Encoding`**, so the PUT needs a `Content-Length`.
+- **A VBD's disk cannot be swapped.** It is `VBD.destroy` then `VBD.create`, per disk, on a halted VM.
+  There is no atomic swap as with VMware's `ReconfigureVM`, so rollback is ours to write (in-place only).
+- **On another pool, no uuid resolves.** SRs and networks from the backup do not exist there, so the
+  user has to say where disks and NICs go.
+- **Calls time out after one minute** in `xapi.Client`. `VM.clean_shutdown` can take longer, so it needs
+  `Async` and task polling, which we do not have yet.
+- **Kloset only passes the import metadata from v1.2.0-rc.1 on.** Earlier versions pass nil, so
+  `checkImportMetadata` fails every restore from a released plakar or today's edge. We do not work
+  around that for now: spawn does not need the metadata, in-place requires a kloset that sends it.
+
+## Solutions
+
+Spawn before in-place. It is what DR needs, and the simpler one: no shutdown, no swap, and undoing it
+is deleting what we created. Both write each disk to a new, unattached VDI first, so in-place
+reuses the staging from spawn.
+
+When to stop the VM, for in-place:
+
+1. Shut down, then write the disks. This is the order in the master plan. The VM is down for the whole transfer.
+2. Write every disk to a new, unattached VDI while the VM runs, then shut down and swap.
+
+We retain 2. The VM is only down for the swap, and a failed transfer never touches it. It needs no more
+space than 1, since both write new VDIs.
+
+Which disk replaces which (TBD in the master plan): match on `userdevice`. The VDI uuid changes with
+every restore, so matching on it would break the second restore of the same backup.
+
+## Step 1: one disk back into the pool
+
+Riskiest part first: get bytes in and know they arrived. Nothing is attached to a VM.
+
+- `xenapi`: `task` (create, get_record, destroy), `VDI.create`, `pool`, `PBD` and `host` records
+- `transfer.ImportRawVDI`: PUT with `Content-Length` and `task_id`, sent to a host with a plugged PBD on
+  the SR, response read to the end, then the task decides. Never more or fewer bytes than announced
+- simulator: `import_raw_vdi` with the early 200, the 302, and a task that fails after the 200
+- on the lab: import `disk-0` of an existing backup into a new VDI, export it again, compare hashes.
+  Note the duration and the space used, to see whether zeros are skipped
+
+=> We know a restore can be trusted. If the hashes differ or it is too slow, we stop and look at
+VHD or NBD before building on it.
+
+Result: the 20 GiB disk of `debian-1` comes back identical on the second host, written at 117 MiB/s.
+Zeros are not skipped: it takes 20 GiB on the SR, 3.3 GiB on the source.
+
+NOTE: the redirect needs a real two-host pool to test, see "Lab" below.
+
+## Step 2: spawn a VM
+
+The first usable restore, and the DR one. The VM is created halted.
+
+- `xcp-ng-instance://spawn` as the location, as openstack does: `ParseLocation`, the schema, and no
+  VM uuid check on this path
+- try by hand first: `VM.create` from `/.vm-config.json`, or `import_metadata` with the XVA we already
+  back up. We lean towards `VM.create`: the XVA describes VDIs and SRs a DR pool does not have
+- target SR as an option, else the pool's default SR. Check it has room for the
+  disks' virtual sizes before writing
+- stage each disk into a new VDI, tagged `other_config["plakar-restore"]` so leftovers can be found
+- once all disks are in: create the VM with its vCPUs, memory, boot params, platform, NVRAM and BIOS
+  strings, then the VBDs with their original `userdevice`, `mode` and `bootable`
+- drop what belongs to the old pool: affinity, `resident_on`, every other ref
+- NICs from `/nics.json`: same network uuid if it exists, else warn and create the VM without that NIC.
+  MACs are kept
+- fail if any disk is missing. Restoring a single disk is not supported
+- on failure: destroy the VM and the VDIs we created
+- simulator: `VM.create`, `VBD.create`, `VIF.create`
+- on the lab: spawn `debian-1` next to the original and boot it with no NIC, then on a second pool
+
+=> DR works: a lost VM comes back on any pool. Ship as an alpha.
+
+## Step 3: spawn options for DR
+
+- network mapping: attach to a chosen network when the original does not exist
+- NIC modes `preserve`, `disconnected` (`locking_mode=disabled`?), `remove`
+- quarantine: one replacement network for all NICs, for a VM that may be infected
+- option for the VM name; option to start it after the restore (default false)
+- host affinity: only if someone asks
+
+=> A DR run needs no manual fixing in Xen Orchestra afterwards, and can be rehearsed next to production.
+
+## Step 4: in-place, VM already off
+
+A running VM is refused.
+
+- requires the import metadata, so kloset v1.2.0-rc.1 or later. Say so in the error
+- before writing: every backup disk has a VM disk on the same `userdevice` and the other way around,
+  or we fail, as VMware does
+- stage as in step 2, on the SR of the disk being replaced, then swap the VBDs, copying their settings
+  from the live VBD
+- rollback: any failed swap puts the old VBDs back, then the new VDIs are destroyed
+- `delete_orphan_disks` (default false): destroy the replaced VDIs, only after every disk is swapped.
+  When false, log their uuids
+- simulator: `VBD.destroy`; one test per point where the swap can fail
+- on the lab: restore a scratch VM, boot it; then kill a restore mid-transfer and mid-swap
+
+=> Recover a VM and keep its identity.
+
+## Step 5: in-place, power and config
+
+- `xapi`: `Async`, which polls the task and cancels it when `ctx` is cancelled
+- option to shut down the VM (default true): `clean_shutdown`, then `hard_shutdown` if it fails.
+  Only after all disks are staged. When false, a running VM fails before any transfer
+- option to start it afterwards; after a rollback, start it again if we stopped it
+- firmware mismatch: fail before the shutdown
+- memory, vCPUs, boot order, platform keys, NVRAM and NICs back to their values at backup time, with the
+  previous values kept for rollback
+- BIOS strings: compare and warn. XAPI refuses to set them on a VM that already has some
+
+=> One-click restore from the control plane.
+
+## Step 6: profit
+
+$$$
+
+## Lab
+
+A second XCP-ng 8.3 host is installed, with its own pool. It covers both cases, in this order:
+
+- as its own pool, for spawning on a pool that never saw the VM (step 2)
+- then joined to the current pool, keeping its local SR, for the redirect (step 1's open end)
+
+## Open questions
+
+- Restored disks lose thin provisioning. Good enough for the alpha? Uploading `format=vhd` without the
+  empty blocks would fix it, and send less, but we would have to write the VHD ourselves.
+- Does `clean_shutdown` work on a VM without guest tools? The lab VM reports none, yet XAPI allows it.
+- vTPM: we do not back it up. Refuse to spawn such a VM, or warn?
+- Least privilege: `import_raw_vdi` needs the `vm-admin` role, more than the `backup-operator` the
+  master plan suggests.
