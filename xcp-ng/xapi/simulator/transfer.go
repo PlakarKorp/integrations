@@ -7,9 +7,11 @@ import (
 	"encoding/xml"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 )
 
 // HTTPInterceptor wraps a transfer handler. It may answer itself, e.g. with
@@ -18,7 +20,7 @@ import (
 type HTTPInterceptor func(w http.ResponseWriter, r *http.Request, next http.Handler)
 
 // InterceptHTTP wraps the transfer handler named name (export_raw_vdi,
-// export_metadata).
+// export_metadata, import_raw_vdi).
 // Interceptors registered later run first. They see requests whose session
 // is valid.
 func (s *Simulator) InterceptHTTP(name string, ic HTTPInterceptor) {
@@ -86,6 +88,98 @@ func (s *Simulator) exportRawVDI(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	http.NewResponseController(w).Flush() //nolint:errcheck // best effort
 	_, _ = io.Copy(w, body)
+}
+
+// importRawVDI writes the body to the VDI. As XAPI does, it answers 200
+// before reading the body, and tells how it went through the task named by
+// task_id only.
+func (s *Simulator) importRawVDI(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	task := q.Get("task_id")
+	w.Header().Set("Connection", "close")
+
+	s.mu.Lock()
+	id := q.Get("vdi")
+	ref, ok := s.uuids[id]
+	if !ok {
+		ref = id
+	}
+	vdi, err := s.get("VDI", ref)
+	var size int64
+	var redirect string
+	if err == nil {
+		size = vdi.int64("virtual_size")
+		redirect = s.redirectFor(r, vdi.str("SR"))
+	}
+	s.mu.Unlock()
+
+	switch {
+	case err != nil:
+		s.finishTask(task, "RBAC_PERMISSION_DENIED", "http/put_import_raw_vdi", err.Error())
+		http.Error(w, "HTTP 500 internal server error", http.StatusInternalServerError)
+		return
+	case redirect != "":
+		http.Redirect(w, r, redirect, http.StatusFound)
+		return
+	case len(r.TransferEncoding) > 0:
+		s.finishTask(task, "INTERNAL_ERROR", "Cannot handle encoding: "+r.TransferEncoding[0])
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex() // to read the body after answering
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_ = rc.Flush()
+
+	contents, err := io.ReadAll(io.LimitReader(r.Body, size+1))
+	if err != nil || int64(len(contents)) > size {
+		s.finishTask(task, "VDI_IO_ERROR", "Device I/O errors")
+		return
+	}
+	s.mu.Lock()
+	vdi.contents = contents
+	s.mu.Unlock()
+	s.finishTask(task)
+}
+
+// redirectFor returns where to send r when the host it was sent to cannot
+// use the SR, "" when it can. s.mu must be held.
+func (s *Simulator) redirectFor(r *http.Request, srRef string) string {
+	hostname, port, _ := net.SplitHostPort(r.Host)
+	var address string
+	for _, ref := range s.objects[srRef].refs("PBDs") {
+		pbd := s.objects[ref]
+		if !pbd.bool("currently_attached") {
+			continue
+		}
+		address = s.objects[pbd.str("host")].str("address")
+		if address == hostname {
+			return ""
+		}
+	}
+	u := *r.URL
+	u.Scheme, u.Host = "http", net.JoinHostPort(address, port)
+	return u.String()
+}
+
+// finishTask marks the task failed with desc, or successful without one. A
+// task that is gone is ignored.
+func (s *Simulator) finishTask(ref string, desc ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	task, err := s.get("task", ref)
+	if err != nil {
+		return
+	}
+	task.fields["status"] = "success"
+	if len(desc) > 0 {
+		task.fields["status"] = "failure"
+		task.setRefs("error_info", desc)
+	}
+	task.fields["progress"] = json.Number("1")
+	task.fields["finished"] = xapiTime(time.Now())
 }
 
 // exportMetadata answers a metadata-only XVA of the VM named by uuid: a tar

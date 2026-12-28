@@ -230,6 +230,22 @@ func pbdDefaults() map[string]any {
 	}
 }
 
+func taskDefaults() map[string]any {
+	return map[string]any{
+		"uuid":             "",
+		"name_label":       "task",
+		"name_description": "",
+		"status":           "pending",
+		"progress":         0,
+		"type":             "<none/>",
+		"result":           "",
+		"error_info":       []any{},
+		"created":          epoch,
+		"finished":         epoch,
+		"other_config":     map[string]any{},
+	}
+}
+
 var defaults = map[string]func() map[string]any{
 	"VM":      vmDefaults,
 	"VBD":     vbdDefaults,
@@ -241,4 +257,5 @@ var defaults = map[string]func() map[string]any{
 	"pool":    poolDefaults,
 	"host":    hostDefaults,
 	"PBD":     pbdDefaults,
+	"task":    taskDefaults,
 }

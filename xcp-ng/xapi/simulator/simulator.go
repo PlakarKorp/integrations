@@ -1,5 +1,5 @@
 // Package simulator is an in-memory XCP-ng pool master for tests. It speaks
-// XAPI JSON-RPC and the export_raw_vdi and export_metadata handlers, keeps
+// XAPI JSON-RPC and the transfer handlers, keeps
 // the pool's objects in memory and applies XAPI's semantics to them, so a
 // test can assert on the state the code leaves behind rather than on the
 // calls it made.
@@ -71,6 +71,7 @@ func New(t testing.TB) *Simulator {
 	mux.HandleFunc("POST /jsonrpc", s.serveRPC)
 	mux.HandleFunc("GET /export_raw_vdi", s.serveTransfer("export_raw_vdi", "vdi", s.exportRawVDI))
 	mux.HandleFunc("GET /export_metadata", s.serveTransfer("export_metadata", "uuid", s.exportMetadata))
+	mux.HandleFunc("PUT /import_raw_vdi", s.serveTransfer("import_raw_vdi", "vdi", s.importRawVDI))
 	s.srv = httptest.NewServer(mux)
 	s.URL = s.srv.URL
 
@@ -99,8 +100,8 @@ type Call struct {
 }
 
 // Calls returns every request received, in order. Transfers are recorded
-// under the handler name (export_raw_vdi, export_metadata) with the vdi or
-// VM uuid as only param.
+// under the handler name (export_raw_vdi, export_metadata, import_raw_vdi)
+// with the vdi or VM uuid as only param.
 func (s *Simulator) Calls() []Call {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,6 +164,18 @@ func (s *Simulator) Record(ref string) map[string]any {
 		s.t.Errorf("xapi simulator: record %s: %v", ref, err)
 	}
 	return out
+}
+
+// Contents returns what was written to the VDI, without the zeros up to its
+// virtual size.
+func (s *Simulator) Contents(ref string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.objects[ref]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(o.contents)
 }
 
 // Refs returns the refs of every live object of class, sorted.
