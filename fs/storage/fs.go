@@ -114,7 +114,7 @@ func (s *Store) Open(ctx context.Context) ([]byte, error) {
 	s.packfiles = NewBuckets(s.Path("packfiles"))
 	s.states = NewBuckets(s.Path("states"))
 
-	rd, err := os.Open(s.Path("CONFIG"))
+	rd, err := open(s.Path("CONFIG"))
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (s *Store) Size(ctx context.Context) (int64, error) {
 
 func readdir(dir string) iter.Seq2[os.DirEntry, error] {
 	return func(yield func(os.DirEntry, error) bool) {
-		dp, err := os.Open(dir)
+		dp, err := open(dir)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -312,7 +312,7 @@ func (s *Store) putLock(lockID integration.MAC, rd io.Reader) (int64, error) {
 }
 
 func (s *Store) getLock(lockID integration.MAC) (io.ReadCloser, error) {
-	fp, err := os.Open(filepath.Join(s.Path("locks"), hex.EncodeToString(lockID[:])))
+	fp, err := open(filepath.Join(s.Path("locks"), hex.EncodeToString(lockID[:])))
 	if err != nil {
 		return nil, err
 	}
