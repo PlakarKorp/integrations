@@ -95,10 +95,16 @@ The first usable restore, and the DR one. The VM is created halted.
 
 ## Step 3: spawn options for DR
 
-- network mapping: attach to a chosen network when the original does not exist
-- NIC mode `disconnected` (`locking_mode=disabled`?), next to `preserve` and `remove`
-- quarantine: one replacement network for all NICs, for a VM that may be infected
-- option for the VM name; option to start it after the restore (default false)
+- `vm_name`, and `start_vm` (default false). XAPI starts two VMs with the same MAC on a network without
+  complaint, so we refuse to: checked before the disks are written, and again before the start
+- a VM that is restored but does not start is kept, and reported as an error
+- `restore_mac_address` (default true). With false, XAPI generates new MACs. It derives them from
+  `other_config["mac_seed"]`, so the seed is dropped too, or the copy can get the MACs of the original
+- `network_adapter_restore_mode=disconnected`: `locking_mode=disabled`. On the lab, XCP-ng then does not
+  even plug the NIC into the bridge, and nothing gets out, boot included. VMware requires a recovery
+  network for this mode, we do not
+- `network_mapping`: networks to use instead of the original ones, one mapping for every VM
+- `network_recovery_uuid`: one network for all NICs, for a rehearsal or a VM that may be infected
 - host affinity: only if someone asks
 
 => A DR run needs no manual fixing in Xen Orchestra afterwards, and can be rehearsed next to production.
