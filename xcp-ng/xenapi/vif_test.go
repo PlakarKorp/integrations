@@ -116,3 +116,41 @@ func TestRecordsBuiltByHandEncodeTheirFields(t *testing.T) {
 
 	require.JSONEq(t, `{"uuid": "u", "device": "eth0", "VLAN": -1, "network": "OpaqueRef:net-1"}`, string(got))
 }
+
+func TestVIFCreate(t *testing.T) {
+	var vif xenapi.VIFRecord
+	require.NoError(t, json.Unmarshal([]byte(vifRecordJSON), &vif))
+	rpc := &fakeRPC{result: `"OpaqueRef:vif-2"`}
+
+	ref, err := xenapi.New(rpc).VIF.Create(context.Background(), "OpaqueRef:vm-2", "OpaqueRef:net-2", vif)
+	require.NoError(t, err)
+
+	require.Equal(t, xenapi.VIFRef("OpaqueRef:vif-2"), ref)
+	require.Equal(t, "VIF.create", rpc.method)
+	require.Len(t, rpc.params, 1)
+	got, err := json.Marshal(rpc.params[0])
+	require.NoError(t, err)
+	// Fields we do not decode are kept.
+	require.JSONEq(t, `{
+  "uuid": "2b8e1c0a-0000-4000-8000-000000000001",
+  "device": "1",
+  "MAC": "aa:bb:cc:dd:ee:ff",
+  "MTU": 9000,
+  "VM": "OpaqueRef:vm-2",
+  "network": "OpaqueRef:net-2",
+  "other_config": {"ethtool-tx": "off"},
+  "locking_mode": "network_default",
+  "ipv4_allowed": ["10.0.0.5"]
+}`, string(got))
+}
+
+func TestNetworkGetByNameLabel(t *testing.T) {
+	rpc := &fakeRPC{result: `["OpaqueRef:net-1", "OpaqueRef:net-2"]`}
+
+	refs, err := xenapi.New(rpc).Network.GetByNameLabel(context.Background(), "prod")
+	require.NoError(t, err)
+
+	require.Equal(t, "network.get_by_name_label", rpc.method)
+	require.Equal(t, []any{"prod"}, rpc.params)
+	require.Equal(t, []xenapi.NetworkRef{"OpaqueRef:net-1", "OpaqueRef:net-2"}, refs)
+}
