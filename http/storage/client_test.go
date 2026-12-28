@@ -20,6 +20,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -189,5 +190,43 @@ func TestErrorBody(t *testing.T) {
 	}
 	if got := errorBody(resp); strings.ContainsAny(got, "\x1b\x00") {
 		t.Errorf("control characters survived: %q", got)
+	}
+}
+
+func TestCreate(t *testing.T) {
+	serve := func(status int, body string) func(*testing.T) string {
+		return func(t *testing.T) string {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL
+		}
+	}
+
+	for _, tt := range []struct {
+		name     string
+		location func(*testing.T) string
+		wantErr  string
+	}{
+		{name: "reachable", location: serve(http.StatusOK, "CONFIG")},
+		{name: "refused", location: serve(http.StatusUnauthorized, "Unauthorized"), wantErr: "Unauthorized"},
+		{name: "server error", location: serve(http.StatusInternalServerError, "no repository"), wantErr: "no repository"},
+		{name: "unreachable", location: func(*testing.T) string { return "http://127.0.0.1:0" }, wantErr: "127.0.0.1:0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store, err := NewStore(context.Background(), "http", map[string]string{
+				"location": tt.location(t),
+			})
+			require.NoError(t, err)
+
+			err = store.Create(context.Background(), []byte("CONFIG"))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
 	}
 }
