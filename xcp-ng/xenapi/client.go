@@ -20,6 +20,9 @@ type Client struct {
 	Network NetworkService
 	PIF     PIFService
 
+	Pool PoolService
+	Host HostService
+	PBD  PBDService
 	Task TaskService
 }
 
@@ -34,6 +37,9 @@ func New(rpc RPC) *Client {
 		Network: NetworkService{objects[NetworkRecord]{rpc: rpc, class: "network"}},
 		PIF:     PIFService{objects[PIFRecord]{rpc: rpc, class: "PIF"}},
 
+		Pool: PoolService{objects[PoolRecord]{rpc: rpc, class: "pool"}},
+		Host: HostService{objects[HostRecord]{rpc: rpc, class: "host"}},
+		PBD:  PBDService{objects[PBDRecord]{rpc: rpc, class: "PBD"}},
 		Task: TaskService{objects[TaskRecord]{rpc: rpc, class: "task"}},
 	}
 }
