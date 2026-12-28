@@ -222,6 +222,26 @@ func TestVMDestroyRefusesRunningVM(t *testing.T) {
 	assert.True(t, sim.Exists(vm.Ref))
 }
 
+func TestAddHostAndSR(t *testing.T) {
+	sim := simulator.New(t)
+	other := sim.AddHost(simulator.Host{})
+	sr := sim.AddSR(simulator.SR{Hosts: []simulator.Object{other}})
+	session := login(t, sim)
+
+	pools := result[[]string](t, sim, "pool.get_all", session)
+	require.Len(t, pools, 1)
+	assert.Equal(t, sim.Master.Ref, record(t, sim, session, "pool", pools[0])["master"])
+	assert.Equal(t, "localhost", record(t, sim, session, "host", other.Ref)["address"])
+	for srRef, host := range map[string]string{sim.LocalSR.Ref: sim.Master.Ref, sr.Ref: other.Ref} {
+		pbds := result[[]string](t, sim, "SR.get_PBDs", session, srRef)
+		require.Len(t, pbds, 1)
+		pbd := record(t, sim, session, "PBD", pbds[0])
+		assert.Equal(t, host, pbd["host"])
+		assert.Equal(t, srRef, pbd["SR"])
+		assert.Equal(t, true, pbd["currently_attached"])
+	}
+}
+
 func TestAddNetwork(t *testing.T) {
 	sim := simulator.New(t)
 	vlan := sim.AddNetwork(simulator.Network{NameLabel: "prod", VLAN: 20, Record: map[string]any{"MTU": 9000}})

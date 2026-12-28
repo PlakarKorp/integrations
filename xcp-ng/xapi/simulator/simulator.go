@@ -11,6 +11,7 @@ package simulator
 import (
 	"encoding/json"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,6 +32,8 @@ const NullRef = "OpaqueRef:NULL"
 type Simulator struct {
 	// URL is the base URL of the pool master, over plain HTTP.
 	URL string
+	// Master is the pool master, the only host until AddHost adds another.
+	Master Object
 	// LocalSR holds disks unless a Disk names another SR. ISOSR holds the
 	// ISOs behind CD drives.
 	LocalSR, ISOSR Object
@@ -63,9 +66,6 @@ func New(t testing.TB) *Simulator {
 		interceptors:     map[string][]Interceptor{},
 		httpInterceptors: map[string][]HTTPInterceptor{},
 	}
-	s.LocalSR = s.AddSR(SR{NameLabel: "Local storage", Type: "ext"})
-	s.ISOSR = s.AddSR(SR{NameLabel: "ISO library", Type: "iso", ContentType: "iso"})
-	s.Network = s.AddNetwork(Network{NameLabel: "Pool-wide network associated with eth0"}).Object
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /jsonrpc", s.serveRPC)
@@ -73,6 +73,14 @@ func New(t testing.TB) *Simulator {
 	mux.HandleFunc("GET /export_metadata", s.serveTransfer("export_metadata", "uuid", s.exportMetadata))
 	s.srv = httptest.NewServer(mux)
 	s.URL = s.srv.URL
+
+	s.Master = s.AddHost(Host{Address: s.srv.Listener.Addr().(*net.TCPAddr).IP.String()})
+	s.mu.Lock()
+	s.build("pool", map[string]any{"master": s.Master.Ref}, nil)
+	s.mu.Unlock()
+	s.LocalSR = s.AddSR(SR{NameLabel: "Local storage", Type: "ext"})
+	s.ISOSR = s.AddSR(SR{NameLabel: "ISO library", Type: "iso", ContentType: "iso"})
+	s.Network = s.AddNetwork(Network{NameLabel: "Pool-wide network associated with eth0"}).Object
 
 	t.Cleanup(func() {
 		s.srv.Close()

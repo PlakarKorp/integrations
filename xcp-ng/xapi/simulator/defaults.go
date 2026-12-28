@@ -193,6 +193,43 @@ func pifDefaults() map[string]any {
 	}
 }
 
+func poolDefaults() map[string]any {
+	return map[string]any{
+		"uuid":             "",
+		"name_label":       "",
+		"name_description": "",
+		"master":           NullRef,
+		"default_SR":       NullRef,
+		"other_config":     map[string]any{},
+		"tags":             []any{},
+	}
+}
+
+func hostDefaults() map[string]any {
+	return map[string]any{
+		"uuid":             "",
+		"name_label":       "host",
+		"name_description": "",
+		"hostname":         "host",
+		"address":          "",
+		"enabled":          true,
+		"PBDs":             []any{},
+		"other_config":     map[string]any{},
+		"tags":             []any{},
+	}
+}
+
+func pbdDefaults() map[string]any {
+	return map[string]any{
+		"uuid":               "",
+		"host":               NullRef,
+		"SR":                 NullRef,
+		"device_config":      map[string]any{},
+		"currently_attached": true,
+		"other_config":       map[string]any{},
+	}
+}
+
 var defaults = map[string]func() map[string]any{
 	"VM":      vmDefaults,
 	"VBD":     vbdDefaults,
@@ -201,4 +238,7 @@ var defaults = map[string]func() map[string]any{
 	"VIF":     vifDefaults,
 	"network": networkDefaults,
 	"PIF":     pifDefaults,
+	"pool":    poolDefaults,
+	"host":    hostDefaults,
+	"PBD":     pbdDefaults,
 }

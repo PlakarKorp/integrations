@@ -26,7 +26,8 @@ assert.ElementsMatch(t, vm.VDIRefs(), sim.Refs("VDI")) // snapshot disk gone, ow
 
 `New` starts with a local `ext` SR, an ISO SR and an untagged network,
 `sim.Network`, with a PIF. `AddNetwork` adds others, VLAN-tagged or internal
-(no PIF). `AddVM` fills every field from the defaults in `defaults.go`, then
+(no PIF). There is one host, `sim.Master`, until `AddHost`
+adds another; `SR.Hosts` says which ones an SR is plugged into. `AddVM` fills every field from the defaults in `defaults.go`, then
 applies `VM.Record` (raw fields: `is_a_template`, `power_state`,
 `allowed_operations`, `platform`, ...). `Disk.Record`, `Disk.VBDRecord` and
 `VIF.Record` do the same for the VDI, VBD and VIF. A VIF without a MAC gets a
@@ -77,7 +78,7 @@ intercepted too, to stub it until it lands.
 | param not a string | `INTERNAL_ERROR` |
 | ref of another class, or gone | `HANDLE_INVALID [class, ref]` |
 | `get_by_uuid` miss | `UUID_INVALID [class, uuid]` |
-| `<class>.get_record`, `get_by_uuid`, `get_all`, `get_all_records`, `get_<field>` | VM, VBD, VDI, SR, VIF, network, PIF |
+| `<class>.get_record`, `get_by_uuid`, `get_all`, `get_all_records`, `get_<field>` | VM, VBD, VDI, SR, VIF, network, PIF, pool, host, PBD |
 | `VM.snapshot` | halted copy with `is_a_snapshot`, `is_a_template`, `snapshot_of`, `snapshot_time`, `snapshot_info`. Drives keep their `device`. Disks get a new VDI with `snapshot_of` set, sharing contents; CDs keep their ISO; empty drives stay empty. VIFs are copied with their MAC and network. `OPERATION_NOT_ALLOWED` without `snapshot` in `allowed_operations` |
 | `VM.destroy` | removes the VM, its VBDs and VIFs, leaves VDIs. `VM_BAD_POWER_STATE` unless halted or suspended |
 | `VDI.destroy` | removes the VDI and its VBDs. `VDI_IN_USE` if one is attached |
