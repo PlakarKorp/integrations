@@ -19,6 +19,7 @@ type (
 	VIFRef          = Ref[VIFRecord]
 	NetworkRef      = Ref[NetworkRecord]
 	PIFRef          = Ref[PIFRecord]
+	TaskRef         = Ref[TaskRecord]
 	GuestMetricsRef = Ref[GuestMetricsRecord]
 )
 

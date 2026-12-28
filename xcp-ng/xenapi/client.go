@@ -19,6 +19,8 @@ type Client struct {
 	VIF     VIFService
 	Network NetworkService
 	PIF     PIFService
+
+	Task TaskService
 }
 
 func New(rpc RPC) *Client {
@@ -31,6 +33,8 @@ func New(rpc RPC) *Client {
 		VIF:     VIFService{objects[VIFRecord]{rpc: rpc, class: "VIF"}},
 		Network: NetworkService{objects[NetworkRecord]{rpc: rpc, class: "network"}},
 		PIF:     PIFService{objects[PIFRecord]{rpc: rpc, class: "PIF"}},
+
+		Task: TaskService{objects[TaskRecord]{rpc: rpc, class: "task"}},
 	}
 }
 
