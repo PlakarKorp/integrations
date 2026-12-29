@@ -60,6 +60,12 @@ func NewStaging(ctx context.Context, api *xenapi.Client, xfer *transfer.HTTP, sr
 func (s *Staging) Write(ctx context.Context, name string, size int64, r io.Reader) (xenapi.VDIRef, error) {
 	// A raw import writes the zeros too, so a thin SR needs the room as well.
 	// It would otherwise fill up, under the VMs already on it.
+	free, err := s.api.SR.FreeSpace(ctx, s.sr)
+	if err != nil {
+		return "", fmt.Errorf("get free space of sr %s: %w", s.srUUID, err)
+	}
+	// XAPI may not count the last disks yet.
+	s.free = min(s.free, free)
 	if size > s.free {
 		return "", fmt.Errorf("sr %s has %d bytes free, disk needs %d", s.srUUID, s.free, size)
 	}

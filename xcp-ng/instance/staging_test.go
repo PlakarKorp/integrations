@@ -74,6 +74,20 @@ func TestStagingKeepsWithinTheFreeSpace(t *testing.T) {
 	require.Len(t, sim.Refs("VDI"), 1)
 }
 
+func TestStagingNoticesAnSRFillingUp(t *testing.T) {
+	sim := simulator.New(t)
+	s, err := newStaging(t, sim, "")
+	require.NoError(t, err)
+	_, err = s.Write(context.Background(), "root", 4, strings.NewReader("disk"))
+	require.NoError(t, err)
+
+	sim.Update(sim.LocalSR.Ref, map[string]any{"physical_size": 10, "physical_utilisation": 7})
+	_, err = s.Write(context.Background(), "data", 4, strings.NewReader("disk"))
+
+	require.ErrorContains(t, err, "3 bytes free, disk needs 4")
+	require.Len(t, sim.Refs("VDI"), 1)
+}
+
 func TestStagingDestroy(t *testing.T) {
 	sim := simulator.New(t)
 	instance.SetRetryDelay(t, 0)
