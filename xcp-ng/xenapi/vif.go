@@ -3,6 +3,7 @@ package xenapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
@@ -18,6 +19,9 @@ func (s VIFService) Create(ctx context.Context, vm VMRef, network NetworkRef, vi
 	var record map[string]any
 	if err := json.Unmarshal(vif.Raw, &record); err != nil {
 		return "", fmt.Errorf("decode vif: %w", err)
+	}
+	if record == nil { // JSON null
+		return "", errors.New("empty vif record")
 	}
 	record["VM"] = vm
 	record["network"] = network

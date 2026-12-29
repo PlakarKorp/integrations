@@ -144,6 +144,17 @@ func TestVIFCreate(t *testing.T) {
 }`, string(got))
 }
 
+func TestVIFCreateFromAnEmptyRecord(t *testing.T) {
+	var vif xenapi.VIFRecord
+	require.NoError(t, json.Unmarshal([]byte("null"), &vif))
+	rpc := &fakeRPC{}
+
+	_, err := xenapi.New(rpc).VIF.Create(context.Background(), "OpaqueRef:vm-2", "OpaqueRef:net-2", vif)
+
+	require.ErrorContains(t, err, "empty vif")
+	require.Empty(t, rpc.method)
+}
+
 func TestNetworkGetByNameLabel(t *testing.T) {
 	rpc := &fakeRPC{result: `["OpaqueRef:net-1", "OpaqueRef:net-2"]`}
 
