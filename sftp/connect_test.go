@@ -18,13 +18,17 @@ package sftp
 
 import (
 	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/pkg/sftp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -442,4 +446,88 @@ func TestControlSock_NoCredentialNeverReusesExistingSocket(t *testing.T) {
 	t.Cleanup(func() { processNonce = saved })
 	processNonce = []byte("another-process-nonce")
 	assert.NotEqual(t, inProcess, controlSockFor(t, anonymous))
+}
+
+// fakeSSH puts script in PATH as ssh and returns a short directory, exported
+// to it as $FAKE_SSH_DIR, that also holds the control socket: t.TempDir() is
+// too long for a unix socket path.
+func fakeSSH(t *testing.T, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no ssh master on windows")
+	}
+
+	dir, err := os.MkdirTemp("", "sftp")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\n"+script), 0755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("FAKE_SSH_DIR", dir)
+	return dir
+}
+
+// TestFakeSSHSession is not a test: the fake ssh runs it as the sftp session.
+func TestFakeSSHSession(t *testing.T) {
+	if os.Getenv("FAKE_SSH_SESSION") == "" {
+		t.Skip("helper process")
+	}
+	srv, err := sftp.NewServer(struct {
+		io.Reader
+		io.WriteCloser
+	}{os.Stdin, os.Stdout})
+	if err != nil {
+		os.Exit(1)
+	}
+	_ = srv.Serve()
+	os.Exit(0)
+}
+
+// OpenSSH before 8.5 keeps stderr open in the master it leaves in the background.
+func TestConnect_MasterKeepsStderrOpen(t *testing.T) {
+	dir := fakeSSH(t, `
+for arg; do
+	case $prev in -S) sock=$arg ;; esac
+	case $arg in -f) master=1 ;; esac
+	prev=$arg
+done
+if [ -n "$master" ]; then
+	sleep 10 >/dev/null &
+	exec mv "$FAKE_SSH_DIR/listening" "$sock"
+fi
+FAKE_SSH_SESSION=1 exec "$FAKE_SSH_TEST_BINARY" -test.run='^TestFakeSSHSession$'
+`)
+	self, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("FAKE_SSH_TEST_BINARY", self)
+
+	// The fake master moves this socket into place, as sh cannot create one.
+	l, err := net.Listen("unix", filepath.Join(dir, "listening"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+
+	done := make(chan error, 1)
+	go func() {
+		client, err := Connect(&url.URL{Scheme: "sftp", Host: "example.com"}, nil)
+		if err == nil {
+			_, err = client.Getwd()
+			_ = client.Close()
+		}
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Connect waits for the background master to close stderr")
+	}
+}
+
+func TestConnect_MasterFailureReportsStderr(t *testing.T) {
+	fakeSSH(t, "echo 'Permission denied (publickey).' >&2\nexit 255\n")
+
+	_, err := Connect(&url.URL{Scheme: "sftp", Host: "example.com"}, nil)
+	require.ErrorContains(t, err, "Permission denied (publickey).")
 }

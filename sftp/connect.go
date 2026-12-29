@@ -246,8 +246,12 @@ func startMaster(endpoint *url.URL, params map[string]string, host, sock, knownH
 		cmd.Env = append(cmd.Environ(), "SSH_AUTH_SOCK="+sshAuthSock)
 	}
 
+	// OpenSSH before 8.5 keeps stderr open in the background master: stop
+	// reading shortly after ssh itself has exited.
+	cmd.WaitDelay = 100 * time.Millisecond
+
 	out, err := cmd.CombinedOutput()
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("failed to start ssh master: %q: %w: %q", cmd, err, strings.TrimSpace(string(out)))
 	}
 	return nil
