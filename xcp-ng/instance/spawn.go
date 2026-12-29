@@ -203,6 +203,11 @@ func (s *spawn) checkMACs(ctx context.Context) error {
 	var problems []error
 	for i, network := range s.networks {
 		mac := s.nics[i].VIF.MAC
+		for j := range i {
+			if s.networks[j] == network && strings.EqualFold(s.nics[j].VIF.MAC, mac) {
+				problems = append(problems, fmt.Errorf("nics %s and %s have the same mac on the same network", s.nics[j].VIF.Device, s.nics[i].VIF.Device))
+			}
+		}
 		for _, vif := range vifs {
 			if vif.CurrentlyAttached && vif.Network == network && strings.EqualFold(vif.MAC, mac) {
 				problems = append(problems, fmt.Errorf("mac %s is in use by a running vm on network %q", mac, s.nics[i].Network.NameLabel))
@@ -211,7 +216,7 @@ func (s *spawn) checkMACs(ctx context.Context) error {
 		}
 	}
 	if len(problems) > 0 {
-		problems = append(problems, errors.New("stop that vm, or restore without start_vm"))
+		problems = append(problems, errors.New("restore without start_vm, and sort it out before starting the vm"))
 	}
 	return joinLine(problems)
 }

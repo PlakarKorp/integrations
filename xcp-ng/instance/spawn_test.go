@@ -42,6 +42,12 @@ func backup(t *testing.T, record map[string]any) map[string]string {
 		VIFs:      []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: sim.AddNetwork(simulator.Network{NameLabel: "prod"}).Object}},
 		Record:    fields,
 	})
+	return backupVM(t, sim, vm)
+}
+
+// backupVM returns the files of a backup of vm.
+func backupVM(t *testing.T, sim *simulator.Simulator, vm simulator.VMObjects) map[string]string {
+	t.Helper()
 	imp := newImporter(t, sim, vm.UUID)
 	files, err := runImport(imp)
 	require.NoError(t, err)
@@ -171,6 +177,25 @@ func TestSpawnRefusesToStartWithAMACInUse(t *testing.T) {
 	require.ErrorContains(t, err, `mac aa:bb:cc:dd:ee:ff is in use by a running vm on network "prod"`)
 	require.Empty(t, sim.CallsTo("VDI.create"))
 	require.Equal(t, []string{original.Ref}, sim.Refs("VM"))
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, nil), "halted, they can share a mac")
+}
+
+// NICs with the same MAC on two networks can end up on the same one.
+func TestSpawnRefusesToStartWithAMACTwice(t *testing.T) {
+	source := simulator.New(t)
+	vm := simulator.VM{Disks: []simulator.Disk{{Contents: []byte("root")}}}
+	for _, mac := range []string{"aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF"} {
+		network := source.AddNetwork(simulator.Network{NameLabel: "prod"})
+		vm.VIFs = append(vm.VIFs, simulator.VIF{MAC: mac, Network: network.Object})
+	}
+	files := backupVM(t, source, source.AddVM(vm))
+	sim, _ := drPool(t)
+
+	err := spawnVM(context.Background(), t, sim, files, map[string]string{"start_vm": "true"})
+
+	require.ErrorContains(t, err, "nics 0 and 1 have the same mac on the same network")
+	require.Empty(t, sim.CallsTo("VDI.create"))
 
 	require.NoError(t, spawnVM(context.Background(), t, sim, files, nil), "halted, they can share a mac")
 }
