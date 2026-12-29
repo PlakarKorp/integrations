@@ -57,10 +57,12 @@ func TestVBDCreate(t *testing.T) {
 	vdi := result[string](t, sim, "VDI.create", session, map[string]any{"SR": sim.LocalSR.Ref, "virtual_size": 4})
 	vbd := map[string]any{
 		"VM": vm.Ref, "VDI": vdi, "userdevice": "0", "bootable": true, "mode": "RW", "type": "Disk", "empty": false,
-		"other_config": map[string]any{}, "qos_algorithm_type": "", "qos_algorithm_params": map[string]any{},
+		"other_config": map[string]any{}, "qos_algorithm_type": "ionice", "qos_algorithm_params": map[string]any{"class": "7"},
 	}
 
 	ref := result[string](t, sim, "VBD.create", session, vbd)
+	assert.Equal(t, "ionice", sim.Record(ref)["qos_algorithm_type"])
+	assert.Equal(t, map[string]any{"class": "7"}, sim.Record(ref)["qos_algorithm_params"])
 
 	assert.Equal(t, []any{ref}, sim.Record(vm.Ref)["VBDs"])
 	assert.Equal(t, []any{ref}, sim.Record(vdi)["VBDs"])

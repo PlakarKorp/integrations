@@ -67,21 +67,23 @@ func vmDefaults() map[string]any {
 
 func vbdDefaults() map[string]any {
 	return map[string]any{
-		"uuid":               "",
-		"VM":                 NullRef,
-		"VDI":                NullRef,
-		"type":               "Disk",
-		"userdevice":         "0",
-		"device":             "",
-		"bootable":           false,
-		"mode":               "RW",
-		"unpluggable":        true,
-		"empty":              false,
-		"currently_attached": false,
-		"storage_lock":       false,
-		"other_config":       map[string]any{},
-		"allowed_operations": []any{},
-		"current_operations": map[string]any{},
+		"uuid":                 "",
+		"VM":                   NullRef,
+		"VDI":                  NullRef,
+		"type":                 "Disk",
+		"userdevice":           "0",
+		"device":               "",
+		"bootable":             false,
+		"mode":                 "RW",
+		"unpluggable":          true,
+		"empty":                false,
+		"currently_attached":   false,
+		"storage_lock":         false,
+		"qos_algorithm_type":   "",
+		"qos_algorithm_params": map[string]any{},
+		"other_config":         map[string]any{},
+		"allowed_operations":   []any{},
+		"current_operations":   map[string]any{},
 	}
 }
 
