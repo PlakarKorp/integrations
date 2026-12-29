@@ -336,6 +336,35 @@ func TestSpawnFailsWithoutReadingTheRestOfTheDisk(t *testing.T) {
 	}
 }
 
+func TestSpawnStopsWhenNobodyReadsTheResults(t *testing.T) {
+	sim, _ := drPool(t)
+	exp := newExporter(t, sim, "spawn")
+	files := backup(t, nil)
+	for name, record := range map[string]*integration.Record{
+		"success": {Pathname: "/.vm-config.json", Reader: io.NopCloser(strings.NewReader(files["/.vm-config.json"]))},
+		"error":   {Pathname: "/unknown", Reader: io.NopCloser(strings.NewReader(""))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			records := make(chan *integration.Record)
+			results := make(chan *integration.Result)
+			done := make(chan error, 1)
+			go func() { done <- exp.Export(ctx, nil, records, results) }()
+			records <- record
+
+			cancel()
+
+			select {
+			case err := <-done:
+				require.Error(t, err)
+			case <-time.After(5 * time.Second):
+				<-results // let it end, or closing the exporter hangs too
+				t.Fatal("the export waits for its results to be read")
+			}
+		})
+	}
+}
+
 // Plakar closes a cancelled exporter without waiting for Export.
 func TestCloseLetsTheSpawnCleanUp(t *testing.T) {
 	sim, _ := drPool(t)

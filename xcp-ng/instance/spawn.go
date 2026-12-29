@@ -77,12 +77,19 @@ func (s *spawn) run(ctx context.Context, records <-chan *integration.Record, res
 			}
 			if err := s.restore(ctx, record); err != nil {
 				err = fmt.Errorf("%s: %w", record.Pathname, err)
-				results <- &integration.Result{Record: *record, Err: err}
+				select {
+				case results <- &integration.Result{Record: *record, Err: err}:
+				case <-ctx.Done():
+				}
 				// Closing a disk may first read all that is left of it.
 				go func() { _ = record.Close() }()
 				return err
 			}
-			results <- record.Ok()
+			select {
+			case results <- record.Ok():
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 }
