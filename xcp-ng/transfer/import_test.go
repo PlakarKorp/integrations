@@ -89,6 +89,30 @@ func TestImportRawVDIReportsReadError(t *testing.T) {
 
 // The caller destroys the disk next, which XAPI refuses while it is still
 // busy with the upload.
+// onceReader returns its contents together with err, then EOF.
+type onceReader struct {
+	contents string
+	err      error
+}
+
+func (r *onceReader) Read(p []byte) (int, error) {
+	if r.contents == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, r.contents)
+	r.contents = r.contents[n:]
+	return n, r.err
+}
+
+func TestImportRawVDIWithAnErrorOnTheLastBytes(t *testing.T) {
+	sim := simulator.New(t)
+	h, vdi := newDisk(t, sim, sim.LocalSR, 4)
+	broken := errors.New("checksum mismatch")
+
+	require.ErrorIs(t, h.ImportRawVDI(context.Background(), vdi, 4, &onceReader{"disk", broken}), broken)
+	require.NoError(t, h.ImportRawVDI(context.Background(), vdi, 4, &onceReader{"disk", io.EOF}))
+}
+
 func TestImportRawVDIWaitsForACutShortUploadToEnd(t *testing.T) {
 	sim := simulator.New(t)
 	h, vdi := newDisk(t, sim, sim.LocalSR, 8)

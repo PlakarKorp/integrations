@@ -207,9 +207,10 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
 	b.remaining -= int64(n)
 	switch {
+	case !errors.Is(err, io.EOF):
 	case b.remaining == 0:
 		err = nil // expectEnd reads on
-	case errors.Is(err, io.EOF):
+	default:
 		err = fmt.Errorf("%w: %d bytes short", ErrSizeMismatch, b.remaining)
 	}
 	b.err = err
