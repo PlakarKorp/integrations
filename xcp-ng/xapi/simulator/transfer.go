@@ -139,6 +139,11 @@ func (s *Simulator) importRawVDI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	if s.objects[ref] != vdi {
+		s.mu.Unlock()
+		s.finishTask(task, "VDI_IO_ERROR", "Device I/O errors")
+		return
+	}
 	vdi.contents = contents
 	s.mu.Unlock()
 	s.finishTask(task)
