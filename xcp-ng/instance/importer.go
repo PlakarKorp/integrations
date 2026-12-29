@@ -30,6 +30,9 @@ const (
 	// matters: plakar 1.1.8 restores in path order, and a restore needs the
 	// NICs before the first disk.
 	nicsPath = "/.nics.json"
+	// disksPath lists the slots of the VM's disks, for a restore to notice a
+	// missing one.
+	disksPath = "/.disks.json"
 )
 
 type Importer struct {
@@ -123,6 +126,17 @@ func (imp *Importer) Import(ctx context.Context, records chan<- *integration.Rec
 		return nil, fmt.Errorf("vm %s: encode nics: %w", imp.serverID, err)
 	}
 	if err := sendRecord(ctx, records, fileRecord(nicsPath, encodedNICs)); err != nil {
+		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
+	}
+	slots := make([]string, 0, len(disks))
+	for _, d := range disks {
+		slots = append(slots, d.VBD.Userdevice)
+	}
+	encodedSlots, err := json.Marshal(slots)
+	if err != nil {
+		return nil, fmt.Errorf("vm %s: encode disk list: %w", imp.serverID, err)
+	}
+	if err := sendRecord(ctx, records, fileRecord(disksPath, encodedSlots)); err != nil {
 		return nil, fmt.Errorf("vm %s: %w", imp.serverID, err)
 	}
 	for _, d := range disks {

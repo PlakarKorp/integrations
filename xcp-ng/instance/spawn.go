@@ -42,6 +42,7 @@ type spawn struct {
 	config *xenapi.VMRecord
 	nics   []nic
 	disks  map[string]*spawnDisk // by slot
+	slots  []string              // of all the VM's disks, nil in older backups
 
 	// Set by check, once nothing stands in the way of the restore.
 	staging  *Staging
@@ -96,6 +97,8 @@ func (s *spawn) restore(ctx context.Context, record *integration.Record) error {
 		return decodeFile(record, &s.config)
 	case record.Pathname == nicsPath, record.Pathname == oldNICsPath:
 		return decodeFile(record, &s.nics)
+	case record.Pathname == disksPath:
+		return decodeFile(record, &s.slots)
 	}
 
 	match := diskPathRe.FindStringSubmatch(record.Pathname)
@@ -227,6 +230,9 @@ func (s *spawn) finish(ctx context.Context) error {
 	if err := s.check(ctx); err != nil {
 		return err
 	}
+	if err := s.checkDisks(); err != nil {
+		return err
+	}
 	slots := slices.SortedFunc(maps.Keys(s.disks), func(a, b string) int {
 		return cmp.Compare(deviceSlot(a), deviceSlot(b))
 	})
@@ -270,6 +276,27 @@ func (s *spawn) finish(ctx context.Context) error {
 		return fmt.Errorf("get vm: %w", err)
 	}
 	log.Printf("xcp-ng: restored vm %s as %s (%s), halted", s.config.UUID, created.UUID, created.NameLabel)
+	return nil
+}
+
+// checkDisks fails if a disk of the VM never arrived.
+func (s *spawn) checkDisks() error {
+	if s.slots == nil {
+		if len(s.disks) == 0 {
+			return errors.New("no disks in the backup")
+		}
+		log.Printf("xcp-ng: the backup has no %s, cannot tell whether a disk is missing: restored %d", disksPath, len(s.disks))
+		return nil
+	}
+	var missing []string
+	for _, slot := range s.slots {
+		if s.disks[slot] == nil {
+			missing = append(missing, slot)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("disks %s of the vm are not in the backup", strings.Join(missing, ", "))
+	}
 	return nil
 }
 

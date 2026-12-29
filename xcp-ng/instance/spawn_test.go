@@ -206,6 +206,54 @@ func TestSpawnChecksFirst(t *testing.T) {
 	}
 }
 
+func TestSpawnRefusesAnIncompleteBackup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		without []string
+		wantErr string
+	}{
+		"one disk missing":            {[]string{"/block-storage/disk-1/"}, "disks 1 of the vm are not in the backup"},
+		"every disk missing":          {[]string{"/block-storage/"}, "disks 0, 1 of the vm are not in the backup"},
+		"older backup without a disk": {[]string{"/block-storage/", "/.disks.json"}, "no disks"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim, _ := drPool(t)
+			files := backup(t, nil)
+			maps.DeleteFunc(files, func(file, _ string) bool {
+				return slices.ContainsFunc(tc.without, func(prefix string) bool { return strings.HasPrefix(file, prefix) })
+			})
+
+			err := spawnVM(context.Background(), t, sim, files, nil)
+
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Empty(t, sim.CallsTo("VM.create"))
+			requireNothingLeft(t, sim)
+		})
+	}
+}
+
+func TestSpawnFromABackupWithoutADiskList(t *testing.T) {
+	sim, _ := drPool(t)
+	files := backup(t, nil)
+	delete(files, "/.disks.json")
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, nil))
+
+	require.Len(t, sim.Refs("VDI"), 2)
+}
+
+func TestSpawnAVMWithoutDisks(t *testing.T) {
+	source := simulator.New(t)
+	imp := newImporter(t, source, source.AddVM(simulator.VM{}).UUID)
+	files, err := runImport(imp)
+	require.NoError(t, err)
+	require.NoError(t, imp.Close(context.Background()))
+	sim, _ := drPool(t)
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, nil))
+
+	require.Len(t, sim.Refs("VM"), 1)
+}
+
 func TestSpawnLeavesNothingBehindOnError(t *testing.T) {
 	files := backup(t, nil)
 	with := func(name, contents string) map[string]string {
