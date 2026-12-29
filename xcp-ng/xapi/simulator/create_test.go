@@ -124,6 +124,17 @@ func TestVIFCreateGeneratesTheMAC(t *testing.T) {
 	assert.Equal(t, first, second)
 	first, second = mac(map[string]any{}), mac(map[string]any{})
 	assert.NotEqual(t, first, second)
+
+	// VMs a test adds without a seed are no different.
+	var macs []any
+	for range 2 {
+		vif := result[string](t, sim, "VIF.create", session, map[string]any{
+			"VM": sim.AddVM(simulator.VM{}).Ref, "network": sim.Network.Ref, "device": "0", "MAC": "", "MTU": 1500,
+			"other_config": map[string]any{}, "qos_algorithm_type": "", "qos_algorithm_params": map[string]any{},
+		})
+		macs = append(macs, sim.Record(vif)["MAC"])
+	}
+	assert.NotEqual(t, macs[0], macs[1])
 }
 
 func assertCreateErrors(t *testing.T, sim *simulator.Simulator, session, method string, record map[string]any, slot, refField string) {
