@@ -168,6 +168,21 @@ func TestVIFCreateFromAnEmptyRecord(t *testing.T) {
 	require.Empty(t, rpc.method)
 }
 
+func TestVIFCreateChanged(t *testing.T) {
+	var vif xenapi.VIFRecord
+	require.NoError(t, json.Unmarshal([]byte(vifRecordJSON), &vif))
+	vif.MAC, vif.LockingMode = "", xenapi.LockingModeDisabled
+	rpc := &fakeRPC{result: `"OpaqueRef:vif-2"`}
+
+	_, err := xenapi.New(rpc).VIF.Create(context.Background(), "OpaqueRef:vm-2", "OpaqueRef:net-2", vif)
+	require.NoError(t, err)
+
+	record := rpc.params[0].(map[string]any)
+	require.Contains(t, record, "MAC")
+	require.Empty(t, record["MAC"])
+	require.Equal(t, "disabled", record["locking_mode"])
+}
+
 func TestNetworkGetByNameLabel(t *testing.T) {
 	rpc := &fakeRPC{result: `["OpaqueRef:net-1", "OpaqueRef:net-2"]`}
 

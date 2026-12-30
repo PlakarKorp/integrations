@@ -37,7 +37,10 @@ func ParseRestoreLocation(location string) (string, error) {
 	return ParseLocation(location)
 }
 
-const nicModeParam = "network_adapter_restore_mode"
+const (
+	nicModeParam = "network_adapter_restore_mode"
+	macParam     = "restore_mac_address"
+)
 
 // NICMode says what a restore does with the NICs of the VM.
 type NICMode string
@@ -46,6 +49,8 @@ const (
 	// NICModePreserve recreates every NIC, and fails if one of their
 	// networks is missing.
 	NICModePreserve NICMode = "preserve"
+	// NICModeDisconnected recreates every NIC, but lets no traffic through.
+	NICModeDisconnected NICMode = "disconnected"
 	// NICModeRemove restores the VM without NICs.
 	NICModeRemove NICMode = "remove"
 )
@@ -55,6 +60,8 @@ type SpawnOptions struct {
 	// SRUUID is the SR for the disks, the pool's default one if empty.
 	SRUUID  string
 	NICMode NICMode
+	// NewMACs gives the NICs new MACs instead of the original ones.
+	NewMACs bool
 	// VMName is the name of the new VM, the original's if empty.
 	VMName string
 	// StartVM starts the VM once it is restored.
@@ -71,12 +78,19 @@ func ParseSpawnOptions(params map[string]string) (SpawnOptions, error) {
 	if opts.StartVM, err = boolParam(params, "start_vm"); err != nil {
 		return SpawnOptions{}, err
 	}
+	if params[macParam] != "" {
+		restoreMACs, err := boolParam(params, macParam)
+		if err != nil {
+			return SpawnOptions{}, err
+		}
+		opts.NewMACs = !restoreMACs
+	}
 	switch opts.NICMode {
 	case "":
 		opts.NICMode = NICModePreserve
-	case NICModePreserve, NICModeRemove:
+	case NICModePreserve, NICModeDisconnected, NICModeRemove:
 	default:
-		return SpawnOptions{}, fmt.Errorf("%s must be %s or %s, got %q", nicModeParam, NICModePreserve, NICModeRemove, opts.NICMode)
+		return SpawnOptions{}, fmt.Errorf("%s must be %s, %s or %s, got %q", nicModeParam, NICModePreserve, NICModeDisconnected, NICModeRemove, opts.NICMode)
 	}
 	return opts, nil
 }

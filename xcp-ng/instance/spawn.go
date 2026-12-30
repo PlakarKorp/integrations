@@ -193,7 +193,7 @@ func (s *spawn) findNetworks(ctx context.Context) error {
 // checkMACs fails if starting the VM would put a MAC twice on a network:
 // XAPI lets it happen.
 func (s *spawn) checkMACs(ctx context.Context) error {
-	if !s.opts.StartVM || len(s.networks) == 0 {
+	if !s.opts.StartVM || s.opts.NewMACs || s.opts.NICMode != NICModePreserve {
 		return nil
 	}
 	vifs, err := s.api.VIF.GetAllRecords(ctx)
@@ -216,7 +216,7 @@ func (s *spawn) checkMACs(ctx context.Context) error {
 		}
 	}
 	if len(problems) > 0 {
-		problems = append(problems, errors.New("restore without start_vm, and sort it out before starting the vm"))
+		problems = append(problems, fmt.Errorf("set %s=false for new macs, or restore without start_vm", macParam))
 	}
 	return joinLine(problems)
 }
@@ -295,6 +295,15 @@ func (s *spawn) finish(ctx context.Context) error {
 			return fmt.Errorf("encode vm name: %w", err)
 		}
 	}
+	if s.opts.NewMACs {
+		// XAPI derives MACs from this seed: with it, they would come out as
+		// the original's if XAPI generated those too.
+		otherConfig := maps.Clone(s.config.OtherConfig)
+		delete(otherConfig, "mac_seed")
+		if record["other_config"], err = json.Marshal(otherConfig); err != nil {
+			return fmt.Errorf("encode other_config: %w", err)
+		}
+	}
 	if s.vm, err = s.api.VM.Create(ctx, record); err != nil {
 		return fmt.Errorf("create vm: %w", err)
 	}
@@ -316,6 +325,12 @@ func (s *spawn) finish(ctx context.Context) error {
 	}
 	for i, network := range s.networks {
 		vif := s.nics[i].VIF
+		if s.opts.NewMACs {
+			vif.MAC = ""
+		}
+		if s.opts.NICMode == NICModeDisconnected {
+			vif.LockingMode = xenapi.LockingModeDisabled
+		}
 		if _, err := s.api.VIF.Create(ctx, s.vm, network, vif); err != nil {
 			return fmt.Errorf("create nic %s: %w", vif.Device, err)
 		}
