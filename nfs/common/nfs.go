@@ -102,6 +102,16 @@ type Config struct {
 	// authorization is done by the server against these numeric ids.
 	UID uint32
 	GID uint32
+	// Sec is the security flavor: "sys" for the UID and GID above, or
+	// "krb5", "krb5i" and "krb5p" for the Kerberos identity below.
+	Sec string
+	// Principal is who to log in as, with its key from the file Keytab.
+	Principal string
+	Keytab    string
+	// Krb5Conf is the path of the Kerberos configuration.
+	Krb5Conf string
+	// ServicePrincipal is the server's, nfs/<host> by default.
+	ServicePrincipal string
 }
 
 // ParseConfig turns a connector config map into a Config.
@@ -174,6 +184,9 @@ func ParseConfig(config map[string]string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid gid: %w", err)
 	}
+	if err := parseSecurity(cfg, config); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
 }
@@ -197,8 +210,18 @@ const readSize = 1<<20 - 4096
 // must Close it.
 func Connect(ctx context.Context, cfg *Config) (*nfs3.FS, error) {
 	hostname, _ := os.Hostname()
+	sys := &rpc.AuthSys{MachineName: hostname, UID: cfg.UID, GID: cfg.GID}
+	auth := rpc.ClientAuth(sys)
+	if cfg.Sec != "sys" {
+		var err error
+		if auth, err = cfg.krb5Auth(nfs3.NFS_PROGRAM, nfs3.NFS_V3); err != nil {
+			return nil, fmt.Errorf("nfs %s: %w", cfg.Host, err)
+		}
+	}
 	fsys, err := nfs3.Mount(ctx, cfg.Host, cfg.Export, &nfs3.Options{
-		Auth: &rpc.AuthSys{MachineName: hostname, UID: cfg.UID, GID: cfg.GID},
+		Auth: auth,
+		// MOUNT takes no Kerberos: a mount daemon refuses it.
+		MountAuth: sys,
 		// Servers exporting with "secure" only accept a reserved source
 		// port, which takes root to bind.
 		ReservedPort: os.Geteuid() == 0,
