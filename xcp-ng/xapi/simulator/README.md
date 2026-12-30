@@ -81,6 +81,9 @@ intercepted too, to stub it until it lands.
 | `get_by_uuid` miss | `UUID_INVALID [class, uuid]` |
 | `<class>.get_record`, `get_by_uuid`, `get_all`, `get_all_records`, `get_<field>` | VM, VBD, VDI, SR, VIF, network, PIF, pool, host, PBD, task |
 | `VM.snapshot` | halted copy with `is_a_snapshot`, `is_a_template`, `snapshot_of`, `snapshot_time`, `snapshot_info`. Drives keep their `device`. Disks get a new VDI with `snapshot_of` set, sharing contents; CDs keep their ISO; empty drives stay empty. VIFs are copied with their MAC and network. `OPERATION_NOT_ALLOWED` without `snapshot` in `allowed_operations` |
+| `VM.create` | a halted VM from a record, without drives, VIFs or BIOS strings. A missing required field fails with `INTERNAL_ERROR`; `uuid`, `power_state` and other fields that do not describe the VM are ignored, refs are not checked |
+| `VM.set_bios_strings` | `INVALID_VALUE` on an empty value or a key XAPI does not let users set, `VM_BIOS_STRINGS_ALREADY_SET` the second time |
+| `VBD.create`, `VIF.create` | `DEVICE_ALREADY_EXISTS` on a taken slot, `HANDLE_INVALID` on an unknown VM, VDI or network, `INTERNAL_ERROR` on a missing field |
 | `VM.destroy` | removes the VM, its VBDs and VIFs, leaves VDIs. `VM_BAD_POWER_STATE` unless halted or suspended |
 | `VDI.create` | an empty disk of `virtual_size`, not rounded up as an SR may do. `HANDLE_INVALID` on an unknown SR |
 | `VDI.destroy` | removes the VDI and its VBDs. `VDI_IN_USE` if one is attached |
@@ -125,4 +128,4 @@ of it is cut short (`VDI.destroy` answers `VDI_IN_USE` meanwhile).
 
 - `Async.*` and tasks, with a way to hold a task pending, when `xenapi` moves
   long calls to `Async`.
-- Restore: `VM.create`, `VBD.create`, `VIF.create`, VM setters.
+- Restore in place: VM setters.

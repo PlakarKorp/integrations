@@ -80,6 +80,7 @@ func New(t testing.TB) *Simulator {
 	s.build("pool", map[string]any{"master": s.Master.Ref}, nil)
 	s.mu.Unlock()
 	s.LocalSR = s.AddSR(SR{NameLabel: "Local storage", Type: "ext"})
+	s.Update(s.Refs("pool")[0], map[string]any{"default_SR": s.LocalSR.Ref})
 	s.ISOSR = s.AddSR(SR{NameLabel: "ISO library", Type: "iso", ContentType: "iso"})
 	s.Network = s.AddNetwork(Network{NameLabel: "Pool-wide network associated with eth0"}).Object
 
