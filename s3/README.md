@@ -27,6 +27,7 @@ The configuration parameters are as follows:
 - `tls_insecure_no_verify` (optional): If set to `true`, disables certificate verification (defaults to `false`)
 - `virtual_host` (optional): whether the host name includes the bucket name (defaults to `false`)
 - `sse_customer_key` (optional): base64-encoded 256-bit (32-byte) AES-256 customer-provided key for SSE-C server-side encryption
+- `response_header_timeout` (optional, store only): How long to wait for the server to start answering a request before retrying it, as a Go duration (e.g. `60s`, `2m`). Defaults to `5s`; raise it if the provider is slow to answer
 
 For S3-compatible storage providers, you may also need to specify:
 - `storage_class`: The storage class to use (e.g., `STANDARD`, `GLACIER`)
