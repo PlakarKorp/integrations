@@ -299,6 +299,8 @@ func TestImportRawVDIFailsASparseUploadCutShort(t *testing.T) {
 		"at a block":       {zeros(4 << 20), transfer.ErrSizeMismatch},
 		"too long":         {zeros(size + 512), transfer.ErrSizeMismatch},
 		"source fails":     {io.MultiReader(zeros(4<<20), iotest.ErrReader(broken)), broken},
+		"cut at a block":   {io.MultiReader(zeros(4<<20), iotest.ErrReader(io.ErrUnexpectedEOF)), io.ErrUnexpectedEOF},
+		"cut in a block":   {io.MultiReader(zeros(3<<20), iotest.ErrReader(io.ErrUnexpectedEOF)), io.ErrUnexpectedEOF},
 		"fails at its end": {io.MultiReader(zeros(size), iotest.ErrReader(broken)), broken},
 	} {
 		t.Run(name, func(t *testing.T) {

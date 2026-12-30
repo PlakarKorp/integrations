@@ -58,6 +58,11 @@ func (r *sparseReader) next() {
 		r.err = io.EOF
 		r.encode(0, nil)
 		return
+	case err != nil && n == 0:
+		// A read that got nothing is an error, even io.ErrUnexpectedEOF: only
+		// after some data does that mean a short last block.
+		r.err = err
+		return
 	case err != nil && !errors.Is(err, io.ErrUnexpectedEOF):
 		r.err = err
 		return
