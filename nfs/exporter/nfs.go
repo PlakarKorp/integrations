@@ -20,12 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"os"
 	"path"
 	"strings"
 
-	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
@@ -47,7 +46,7 @@ type Exporter struct {
 	opts *integration.Options
 
 	cfg *plakarnfs.Config
-	fs  *nfs3.FS
+	fs  plakarnfs.FS
 
 	rootDir string
 
@@ -71,7 +70,7 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 	return newExporter(opts, cfg, fsys), nil
 }
 
-func newExporter(opts *integration.Options, cfg *plakarnfs.Config, fsys *nfs3.FS) *Exporter {
+func newExporter(opts *integration.Options, cfg *plakarnfs.Config, fsys plakarnfs.FS) *Exporter {
 	return &Exporter{
 		opts:    opts,
 		cfg:     cfg,
@@ -154,15 +153,15 @@ func (p *Exporter) mkdirAll(ctx context.Context, pathname string, perm fs.FileMo
 	// Look before creating: a Linux server refuses MKDIR in a parent the
 	// caller cannot write to before it notices the name is taken.
 	name := path.Base(pathname)
-	h, typ, err := p.lookup(ctx, parent, name)
+	var h []byte
+	fi, err := p.fs.LookupAt(ctx, parent, name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		var res *nfs3.CREATE3resok
-		if res, err = p.fs.Client.Mkdir(ctx, parent, name, modeAttr(perm)); err == nil {
-			h, err = p.created(ctx, res, parent, name)
-		}
-	case err == nil && typ != nfs3.NF3DIR:
+		h, err = p.fs.MkdirAt(ctx, parent, name, perm)
+	case err == nil && !fi.IsDir():
 		err = errors.New("not a directory")
+	case err == nil:
+		h = fi.Handle
 	}
 	if err != nil {
 		return nil, fmt.Errorf("mkdir %q: %w", pathname, err)
@@ -182,91 +181,31 @@ func (p *Exporter) writeFile(ctx context.Context, record *integration.Record, pa
 
 	// Writing into what is already there would keep its mode: replace it.
 	name := path.Base(pathname)
-	_, typ, err := p.lookup(ctx, dir, name)
+	fi, err := p.fs.LookupAt(ctx, dir, name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		err = nil
-	case err == nil && typ == nfs3.NF3DIR:
+	case err == nil && fi.IsDir():
 		err = errors.New("is a directory")
 	case err == nil:
-		err = p.fs.Client.Remove(ctx, dir, name)
+		err = p.fs.RemoveAt(ctx, dir, name)
 	}
 	if err != nil {
 		return fmt.Errorf("write %q: %w", pathname, err)
 	}
 
-	attr := modeAttr(perm)
-	res, err := p.fs.Client.Create(ctx, dir, name, nfs3.Createhow3{Mode: nfs3.GUARDED, ObjAttributes: &attr})
+	f, err := p.fs.OpenAt(ctx, dir, name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return fmt.Errorf("write %q: %w", pathname, err)
 	}
-	h, err := p.created(ctx, res, dir, name)
-	if err != nil {
-		return fmt.Errorf("write %q: %w", pathname, err)
+	err = plakarnfs.Copy(f, record.Reader)
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	if err := plakarnfs.Copy(&handleWriter{ctx: ctx, fs: p.fs, h: h}, record.Reader); err != nil {
+	if err != nil {
 		return fmt.Errorf("write %q: %w", pathname, err)
 	}
 	return nil
-}
-
-// lookup returns the handle and the type of name in the directory dir.
-// LOOKUP does not follow symlinks.
-func (p *Exporter) lookup(ctx context.Context, dir []byte, name string) ([]byte, nfs3.Ftype3, error) {
-	res, err := p.fs.Client.Lookup(ctx, dir, name)
-	if err != nil {
-		return nil, 0, err
-	}
-	attr := res.ObjAttributes.Attributes
-	if attr == nil {
-		if attr, err = p.fs.Client.GetAttr(ctx, res.Object.Data); err != nil {
-			return nil, 0, err
-		}
-	}
-	return res.Object.Data, attr.Type, nil
-}
-
-// created returns the handle of what res reports created as name in dir,
-// looking it up when the server left the handle out.
-func (p *Exporter) created(ctx context.Context, res *nfs3.CREATE3resok, dir []byte, name string) ([]byte, error) {
-	if res.Obj.Handle != nil {
-		return res.Obj.Handle.Data, nil
-	}
-	h, _, err := p.lookup(ctx, dir, name)
-	return h, err
-}
-
-func modeAttr(perm fs.FileMode) nfs3.Sattr3 {
-	return nfs3.Sattr3{Mode: nfs3.SetMode3{SetIt: true, Mode: nfs3.Mode3(perm.Perm())}}
-}
-
-// handleWriter writes a file by its handle, one stable WRITE after another.
-type handleWriter struct {
-	ctx context.Context
-	fs  *nfs3.FS
-	h   []byte
-	off uint64
-}
-
-func (w *handleWriter) Write(p []byte) (int, error) {
-	size := int(w.fs.Info().Wtpref)
-	if size == 0 {
-		size = 32768
-	}
-	done := 0
-	for done < len(p) {
-		res, err := w.fs.Client.Write(w.ctx, w.h, w.off, p[done:min(len(p), done+size)], nfs3.FILE_SYNC)
-		if err != nil {
-			return done, err
-		}
-		n := min(int(res.Count), len(p)-done)
-		if n == 0 {
-			return done, io.ErrShortWrite
-		}
-		done += n
-		w.off += uint64(n)
-	}
-	return done, nil
 }
 
 // ensure the path stays inside the mounted export; defensive against records

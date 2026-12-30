@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/go-nfs/vfs"
 	"github.com/PlakarKorp/go-nfs/vfs/memfs"
 	"github.com/PlakarKorp/integration-sdk"
@@ -46,10 +45,10 @@ func (r *renamingFS) ReadDir(ctx context.Context, dir vfs.Handle, cookie uint64,
 
 // hostile serves /data holding a directory, a file and a symlink, in that
 // order, under names of the server's choosing.
-func hostile(t testing.TB) (*renamingFS, *nfs3.FS) {
+func hostile(t testing.TB, v nfstest.Version) (*renamingFS, *nfstest.Export) {
 	t.Helper()
 	srv := &renamingFS{FS: memfs.New(0, 0)}
-	fsys := nfstest.MountFS(t, srv)
+	fsys := nfstest.MountFS(t, v, srv)
 	ctx := context.Background()
 	for _, err := range []error{
 		fsys.MkdirAll(ctx, "data/a-dir/below", 0o755),
@@ -66,9 +65,9 @@ func hostile(t testing.TB) (*renamingFS, *nfs3.FS) {
 
 // walked imports /data and returns its records in order, failing the test
 // if the walk does not come to an end.
-func walked(t testing.TB, fsys *nfs3.FS) []*integration.Record {
+func walked(t testing.TB, fsys *nfstest.Export) []*integration.Record {
 	t.Helper()
-	imp := &Importer{fs: fsys, rootDir: "/data", excludes: exclude.NewRuleSet()}
+	imp := &Importer{fs: fsys.Conn, rootDir: "/data", excludes: exclude.NewRuleSet()}
 
 	// The records read their content under ctx.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -106,33 +105,35 @@ func checkRecords(t testing.TB, recs []*integration.Record) {
 }
 
 func TestImportReportsNamesThatAreNotOneComponent(t *testing.T) {
-	for _, name := range []string{"x/..", "../outside", "..//", "a-dir/below", "/", "/etc", "nul\x00byte", "x/../../outside"} {
-		t.Run(name, func(t *testing.T) {
-			srv, fsys := hostile(t)
-			srv.rename(name)
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		for _, name := range []string{"x/..", "../outside", "..//", "a-dir/below", "/", "/etc", "nul\x00byte", "x/../../outside"} {
+			t.Run(name, func(t *testing.T) {
+				srv, fsys := hostile(t, v)
+				srv.rename(name)
 
-			recs := walked(t, fsys)
-			checkRecords(t, recs)
+				recs := walked(t, fsys)
+				checkRecords(t, recs)
 
-			var reported bool
-			for _, r := range recs {
-				reported = reported || r.Err != nil
-			}
-			if !reported {
-				t.Errorf("the entry named %q was not reported as an error", name)
-			}
-			// The entries with honest names are still imported.
-			var names []string
-			for _, r := range recs {
-				if r.Err == nil {
-					names = append(names, r.Pathname)
+				var reported bool
+				for _, r := range recs {
+					reported = reported || r.Err != nil
 				}
-			}
-			if got, want := strings.Join(names, " "), "/data /data/b-file /data/c-link"; got != want {
-				t.Errorf("imported %q, want %q", got, want)
-			}
-		})
-	}
+				if !reported {
+					t.Errorf("the entry named %q was not reported as an error", name)
+				}
+				// The entries with honest names are still imported.
+				var names []string
+				for _, r := range recs {
+					if r.Err == nil {
+						names = append(names, r.Pathname)
+					}
+				}
+				if got, want := strings.Join(names, " "), "/data /data/b-file /data/c-link"; got != want {
+					t.Errorf("imported %q, want %q", got, want)
+				}
+			})
+		}
+	})
 }
 
 // swappingFS is a server on which someone else swaps entries as soon as the
@@ -155,107 +156,111 @@ func (s *swappingFS) ReadDir(ctx context.Context, dir vfs.Handle, cookie uint64,
 // What was listed is swapped for symlinks leading out of the root before it
 // is walked or read: the backup must not take what the symlinks point to.
 func TestImportIgnoresSymlinksSwappedInAfterListing(t *testing.T) {
-	mem := memfs.New(0, 0)
-	srv := &swappingFS{FS: mem}
-	fsys := nfstest.MountFS(t, srv)
-	ctx := context.Background()
-	for _, err := range []error{
-		fsys.MkdirAll(ctx, "data/dir", 0o755),
-		fsys.WriteFile(ctx, "data/file", []byte("content"), 0o644),
-		fsys.MkdirAll(ctx, "private", 0o700),
-		fsys.WriteFile(ctx, "private/key", []byte("secret"), 0o600),
-	} {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	srv.swap = func() {
-		data, _, err := mem.Lookup(ctx, mem.Root(), "data")
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		err = mem.Rename(ctx, data, "dir", data, "dir.moved")
-		if err == nil {
-			_, _, err = mem.Symlink(ctx, data, "dir", "/private", &vfs.SetAttr{})
-		}
-		if err == nil {
-			err = mem.Rename(ctx, data, "file", data, "file.moved")
-		}
-		if err == nil {
-			_, _, err = mem.Symlink(ctx, data, "file", "/private/key", &vfs.SetAttr{})
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	}
-
-	var refused bool
-	for _, r := range walked(t, fsys) {
-		switch {
-		case strings.HasPrefix(r.Pathname, "/data/dir/"):
-			t.Errorf("%s was walked through a symlink", r.Pathname)
-		case r.Pathname == "/data/dir" && r.Err != nil:
-			refused = true
-		case r.Pathname == "/data/file":
-			if data, err := io.ReadAll(r.Reader); err == nil {
-				t.Errorf("/data/file read %q through a symlink", data)
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		mem := memfs.New(0, 0)
+		srv := &swappingFS{FS: mem}
+		fsys := nfstest.MountFS(t, v, srv)
+		ctx := context.Background()
+		for _, err := range []error{
+			fsys.MkdirAll(ctx, "data/dir", 0o755),
+			fsys.WriteFile(ctx, "data/file", []byte("content"), 0o644),
+			fsys.MkdirAll(ctx, "private", 0o700),
+			fsys.WriteFile(ctx, "private/key", []byte("secret"), 0o600),
+		} {
+			if err != nil {
+				t.Fatal(err)
 			}
 		}
-	}
-	if !refused {
-		t.Error("/data/dir: no error reported for the swapped directory")
-	}
+		srv.swap = func() {
+			data, _, err := mem.Lookup(ctx, mem.Root(), "data")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			err = mem.Rename(ctx, data, "dir", data, "dir.moved")
+			if err == nil {
+				_, _, err = mem.Symlink(ctx, data, "dir", "/private", &vfs.SetAttr{})
+			}
+			if err == nil {
+				err = mem.Rename(ctx, data, "file", data, "file.moved")
+			}
+			if err == nil {
+				_, _, err = mem.Symlink(ctx, data, "file", "/private/key", &vfs.SetAttr{})
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}
+
+		var refused bool
+		for _, r := range walked(t, fsys) {
+			switch {
+			case strings.HasPrefix(r.Pathname, "/data/dir/"):
+				t.Errorf("%s was walked through a symlink", r.Pathname)
+			case r.Pathname == "/data/dir" && r.Err != nil:
+				refused = true
+			case r.Pathname == "/data/file":
+				if data, err := io.ReadAll(r.Reader); err == nil {
+					t.Errorf("/data/file read %q through a symlink", data)
+				}
+			}
+		}
+		if !refused {
+			t.Error("/data/dir: no error reported for the swapped directory")
+		}
+	})
 }
 
 // What was listed is replaced, by rename, before it is read or walked: the
 // backup takes what is there now.
 func TestImportTakesEntriesReplacedAfterListing(t *testing.T) {
-	mem := memfs.New(0, 0)
-	srv := &swappingFS{FS: mem}
-	fsys := nfstest.MountFS(t, srv)
-	ctx := context.Background()
-	for _, err := range []error{
-		fsys.MkdirAll(ctx, "data/dir", 0o755),
-		fsys.WriteFile(ctx, "data/file", []byte("old"), 0o644),
-		fsys.MkdirAll(ctx, "new-dir", 0o755),
-		fsys.WriteFile(ctx, "new-dir/below", []byte("below"), 0o644),
-		fsys.WriteFile(ctx, "new-file", []byte("new"), 0o644),
-	} {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	srv.swap = func() {
-		root := mem.Root()
-		data, _, err := mem.Lookup(ctx, root, "data")
-		if err == nil {
-			err = mem.Rename(ctx, root, "new-file", data, "file")
-		}
-		if err == nil {
-			err = mem.Rename(ctx, root, "new-dir", data, "dir")
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	}
-
-	var below bool
-	for _, r := range walked(t, fsys) {
-		switch {
-		case r.Err != nil:
-			t.Errorf("%s: %v", r.Pathname, r.Err)
-		case r.Pathname == "/data/dir/below":
-			below = true
-		case r.Pathname == "/data/file":
-			if data, err := io.ReadAll(r.Reader); err != nil || string(data) != "new" {
-				t.Errorf("/data/file read %q, %v; want %q", data, err, "new")
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		mem := memfs.New(0, 0)
+		srv := &swappingFS{FS: mem}
+		fsys := nfstest.MountFS(t, v, srv)
+		ctx := context.Background()
+		for _, err := range []error{
+			fsys.MkdirAll(ctx, "data/dir", 0o755),
+			fsys.WriteFile(ctx, "data/file", []byte("old"), 0o644),
+			fsys.MkdirAll(ctx, "new-dir", 0o755),
+			fsys.WriteFile(ctx, "new-dir/below", []byte("below"), 0o644),
+			fsys.WriteFile(ctx, "new-file", []byte("new"), 0o644),
+		} {
+			if err != nil {
+				t.Fatal(err)
 			}
 		}
-	}
-	if !below {
-		t.Error("/data/dir/below: the directory that replaced /data/dir was not walked")
-	}
+		srv.swap = func() {
+			root := mem.Root()
+			data, _, err := mem.Lookup(ctx, root, "data")
+			if err == nil {
+				err = mem.Rename(ctx, root, "new-file", data, "file")
+			}
+			if err == nil {
+				err = mem.Rename(ctx, root, "new-dir", data, "dir")
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}
+
+		var below bool
+		for _, r := range walked(t, fsys) {
+			switch {
+			case r.Err != nil:
+				t.Errorf("%s: %v", r.Pathname, r.Err)
+			case r.Pathname == "/data/dir/below":
+				below = true
+			case r.Pathname == "/data/file":
+				if data, err := io.ReadAll(r.Reader); err != nil || string(data) != "new" {
+					t.Errorf("/data/file read %q, %v; want %q", data, err, "new")
+				}
+			}
+		}
+		if !below {
+			t.Error("/data/dir/below: the directory that replaced /data/dir was not walked")
+		}
+	})
 }
 
 // FuzzImportHostileNames walks an export whose server names its entries as
@@ -269,9 +274,12 @@ func FuzzImportHostileNames(f *testing.F) {
 	f.Add("a-dir/", "./b-file", "c-link/.")
 
 	// One server for the whole run: the listing is all that changes.
-	srv, fsys := hostile(f)
+	srv3, fsys3 := hostile(f, "3")
+	srv4, fsys4 := hostile(f, "4.2")
 	f.Fuzz(func(t *testing.T, dir, file, link string) {
-		srv.rename(dir, file, link)
-		checkRecords(t, walked(t, fsys))
+		srv3.rename(dir, file, link)
+		checkRecords(t, walked(t, fsys3))
+		srv4.rename(dir, file, link)
+		checkRecords(t, walked(t, fsys4))
 	})
 }

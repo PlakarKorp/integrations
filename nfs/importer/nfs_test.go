@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/exclude"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
@@ -16,7 +15,7 @@ import (
 )
 
 // imported runs an import of root and returns its records by pathname.
-func imported(t testing.TB, fsys *nfs3.FS, root string, excludes ...string) map[string]*integration.Record {
+func imported(t testing.TB, fsys *nfstest.Export, root string, excludes ...string) map[string]*integration.Record {
 	t.Helper()
 	rules := exclude.NewRuleSet()
 	if err := rules.AddRulesFromArray(excludes); err != nil {
@@ -24,7 +23,7 @@ func imported(t testing.TB, fsys *nfs3.FS, root string, excludes ...string) map[
 	}
 	imp := &Importer{
 		cfg:      &plakarnfs.Config{Host: "127.0.0.1", Export: "/export", Root: root},
-		fs:       fsys,
+		fs:       fsys.Conn,
 		rootDir:  root,
 		excludes: rules,
 	}
@@ -73,7 +72,7 @@ func sameNames(t *testing.T, recs map[string]*integration.Record, want ...string
 }
 
 // tree populates the export with every kind of entry the importer reports.
-func tree(t testing.TB, fsys *nfs3.FS) {
+func tree(t testing.TB, fsys *nfstest.Export) {
 	t.Helper()
 	ctx := context.Background()
 	for _, err := range []error{
@@ -94,115 +93,127 @@ func tree(t testing.TB, fsys *nfs3.FS) {
 }
 
 func TestImportWalksTree(t *testing.T) {
-	fsys := nfstest.Mount(t)
-	tree(t, fsys)
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		fsys := nfstest.Mount(t, v)
+		tree(t, fsys)
 
-	recs := imported(t, fsys, "/")
-	sameNames(t, recs, "/", "/data", "/data/a.txt", "/data/sub", "/data/sub/b.bin", "/data/sub/empty",
-		"/data/link", "/data/dangling", "/data/fifo", "/other.txt")
-	for name, r := range recs {
-		if r.Err != nil {
-			t.Errorf("%s: %v", name, r.Err)
+		recs := imported(t, fsys, "/")
+		sameNames(t, recs, "/", "/data", "/data/a.txt", "/data/sub", "/data/sub/b.bin", "/data/sub/empty",
+			"/data/link", "/data/dangling", "/data/fifo", "/other.txt")
+		for name, r := range recs {
+			if r.Err != nil {
+				t.Errorf("%s: %v", name, r.Err)
+			}
 		}
-	}
 
-	for name, want := range map[string]fs.FileMode{
-		"/":               fs.ModeDir,
-		"/data/sub":       fs.ModeDir,
-		"/data/a.txt":     0,
-		"/data/link":      fs.ModeSymlink,
-		"/data/dangling":  fs.ModeSymlink,
-		"/data/fifo":      fs.ModeNamedPipe,
-		"/data/sub/empty": fs.ModeDir,
-	} {
-		if got := recs[name].FileInfo.Mode().Type(); got != want {
-			t.Errorf("%s type = %v, want %v", name, got, want)
+		for name, want := range map[string]fs.FileMode{
+			"/":               fs.ModeDir,
+			"/data/sub":       fs.ModeDir,
+			"/data/a.txt":     0,
+			"/data/link":      fs.ModeSymlink,
+			"/data/dangling":  fs.ModeSymlink,
+			"/data/fifo":      fs.ModeNamedPipe,
+			"/data/sub/empty": fs.ModeDir,
+		} {
+			if got := recs[name].FileInfo.Mode().Type(); got != want {
+				t.Errorf("%s type = %v, want %v", name, got, want)
+			}
 		}
-	}
 
-	a := recs["/data/a.txt"].FileInfo
-	if a.Name() != "a.txt" || a.Size() != 5 || a.Mode().Perm() != 0o640 || a.Uid() != 1000 || a.Gid() != 2000 || a.ModTime().Unix() != 1_700_000_000 {
-		t.Errorf("/data/a.txt = %+v", a)
-	}
-	if got := recs["/data/sub"].FileInfo.Mode().Perm(); got != 0o750 {
-		t.Errorf("/data/sub perm = %o, want 750", got)
-	}
-
-	if got := recs["/data/link"].Target; got != "a.txt" {
-		t.Errorf("/data/link target = %q, want a.txt", got)
-	}
-	if got := recs["/data/dangling"].Target; got != "/nowhere" {
-		t.Errorf("/data/dangling target = %q, want /nowhere", got)
-	}
-
-	for name, want := range map[string]int{"/data/a.txt": 5, "/data/sub/b.bin": 3 << 20} {
-		data, err := io.ReadAll(recs[name].Reader)
-		if err != nil || len(data) != want {
-			t.Errorf("%s: read %d bytes, %v; want %d", name, len(data), err, want)
+		a := recs["/data/a.txt"].FileInfo
+		if a.Name() != "a.txt" || a.Size() != 5 || a.Mode().Perm() != 0o640 || a.Uid() != 1000 || a.Gid() != 2000 || a.ModTime().Unix() != 1_700_000_000 {
+			t.Errorf("/data/a.txt = %+v", a)
 		}
-		if err := recs[name].Close(); err != nil {
-			t.Errorf("%s: Close: %v", name, err)
+		if got := recs["/data/sub"].FileInfo.Mode().Perm(); got != 0o750 {
+			t.Errorf("/data/sub perm = %o, want 750", got)
 		}
-	}
+
+		if got := recs["/data/link"].Target; got != "a.txt" {
+			t.Errorf("/data/link target = %q, want a.txt", got)
+		}
+		if got := recs["/data/dangling"].Target; got != "/nowhere" {
+			t.Errorf("/data/dangling target = %q, want /nowhere", got)
+		}
+
+		for name, want := range map[string]int{"/data/a.txt": 5, "/data/sub/b.bin": 3 << 20} {
+			data, err := io.ReadAll(recs[name].Reader)
+			if err != nil || len(data) != want {
+				t.Errorf("%s: read %d bytes, %v; want %d", name, len(data), err, want)
+			}
+			if err := recs[name].Close(); err != nil {
+				t.Errorf("%s: Close: %v", name, err)
+			}
+		}
+	})
 }
 
 func TestImportNarrowedToRoot(t *testing.T) {
-	fsys := nfstest.Mount(t)
-	tree(t, fsys)
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		fsys := nfstest.Mount(t, v)
+		tree(t, fsys)
 
-	recs := imported(t, fsys, "/data/sub")
-	sameNames(t, recs, "/data/sub", "/data/sub/b.bin", "/data/sub/empty")
-	if got := recs["/data/sub"].FileInfo.Name(); got != "sub" {
-		t.Errorf("root record name = %q, want sub", got)
-	}
+		recs := imported(t, fsys, "/data/sub")
+		sameNames(t, recs, "/data/sub", "/data/sub/b.bin", "/data/sub/empty")
+		if got := recs["/data/sub"].FileInfo.Name(); got != "sub" {
+			t.Errorf("root record name = %q, want sub", got)
+		}
+	})
 }
 
 func TestImportRootIsAFile(t *testing.T) {
-	fsys := nfstest.Mount(t)
-	tree(t, fsys)
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		fsys := nfstest.Mount(t, v)
+		tree(t, fsys)
 
-	recs := imported(t, fsys, "/data/a.txt")
-	sameNames(t, recs, "/data/a.txt")
-	if data, err := io.ReadAll(recs["/data/a.txt"].Reader); err != nil || string(data) != "alpha" {
-		t.Errorf("read %q, %v; want alpha", data, err)
-	}
+		recs := imported(t, fsys, "/data/a.txt")
+		sameNames(t, recs, "/data/a.txt")
+		if data, err := io.ReadAll(recs["/data/a.txt"].Reader); err != nil || string(data) != "alpha" {
+			t.Errorf("read %q, %v; want alpha", data, err)
+		}
+	})
 }
 
 func TestImportExcludes(t *testing.T) {
-	fsys := nfstest.Mount(t)
-	tree(t, fsys)
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		fsys := nfstest.Mount(t, v)
+		tree(t, fsys)
 
-	recs := imported(t, fsys, "/data", "sub", "*.txt")
-	sameNames(t, recs, "/data", "/data/link", "/data/dangling", "/data/fifo")
+		recs := imported(t, fsys, "/data", "sub", "*.txt")
+		sameNames(t, recs, "/data", "/data/link", "/data/dangling", "/data/fifo")
+	})
 }
 
 func TestImportMissingRootIsReported(t *testing.T) {
-	fsys := nfstest.Mount(t)
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		fsys := nfstest.Mount(t, v)
 
-	recs := imported(t, fsys, "/missing")
-	sameNames(t, recs, "/missing")
-	if recs["/missing"].Err == nil {
-		t.Error("a missing root was imported without an error")
-	}
+		recs := imported(t, fsys, "/missing")
+		sameNames(t, recs, "/missing")
+		if recs["/missing"].Err == nil {
+			t.Error("a missing root was imported without an error")
+		}
+	})
 }
 
 func TestImportStopsWhenCancelled(t *testing.T) {
-	fsys := nfstest.Mount(t)
-	tree(t, fsys)
-	imp := &Importer{fs: fsys, rootDir: "/", excludes: exclude.NewRuleSet()}
+	nfstest.Each(t, func(t *testing.T, v nfstest.Version) {
+		fsys := nfstest.Mount(t, v)
+		tree(t, fsys)
+		imp := &Importer{fs: fsys.Conn, rootDir: "/", excludes: exclude.NewRuleSet()}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	records := make(chan *integration.Record)
-	go func() { _, _ = imp.Import(ctx, records, nil) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		records := make(chan *integration.Record)
+		go func() { _, _ = imp.Import(ctx, records, nil) }()
 
-	<-records // the root
-	cancel()
-	seen := 0
-	for range records {
-		seen++
-	}
-	// One record may already be on its way when the context is cancelled.
-	if seen > 1 {
-		t.Errorf("%d records after cancellation", seen)
-	}
+		<-records // the root
+		cancel()
+		seen := 0
+		for range records {
+			seen++
+		}
+		// One record may already be on its way when the context is cancelled.
+		if seen > 1 {
+			t.Errorf("%d records after cancellation", seen)
+		}
+	})
 }

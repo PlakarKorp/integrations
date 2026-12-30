@@ -24,19 +24,19 @@ import (
 	"iter"
 	"path"
 
-	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
+	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
 )
 
 // Buckets stores content-addressed blobs (packfiles or states) under 256
 // subdirectories keyed by the first byte of the MAC, matching the layout used
 // by the fs and sftp storage backends.
 type Buckets struct {
-	fs   *nfs3.FS
+	fs   plakarnfs.FS
 	path string
 }
 
-func NewBuckets(fsys *nfs3.FS, path string) Buckets {
+func NewBuckets(fsys plakarnfs.FS, path string) Buckets {
 	return Buckets{fs: fsys, path: path}
 }
 
@@ -68,7 +68,7 @@ func (b *Buckets) List(ctx context.Context) iter.Seq2[*integration.StorageResour
 
 // listDir yields an entry for each MAC-named file in dir, and reports whether
 // the caller should go on.
-func listDir(ctx context.Context, fsys *nfs3.FS, dir string, yield func(*integration.StorageResourceEntry, error) bool) bool {
+func listDir(ctx context.Context, fsys plakarnfs.FS, dir string, yield func(*integration.StorageResourceEntry, error) bool) bool {
 	entries, err := fsys.ReadDir(ctx, dir)
 	if err != nil {
 		yield(nil, err)
@@ -90,7 +90,7 @@ func listDir(ctx context.Context, fsys *nfs3.FS, dir string, yield func(*integra
 }
 
 func (b *Buckets) Get(ctx context.Context, mac integration.MAC) (io.ReadCloser, error) {
-	return openReader(ctx, b.fs, b.bucketPath(mac))
+	return b.fs.Open(ctx, b.bucketPath(mac))
 }
 
 // GetRange reads at most rg.Length bytes from rg.Offset.

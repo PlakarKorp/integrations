@@ -154,7 +154,8 @@ func (srv *nfsServer) setupKerberos(ctx context.Context, c tc.Container) error {
 	return os.WriteFile(srv.keytab, key, 0o600)
 }
 
-// eachMount runs test for each security flavor, with the configuration of a connector using a directory of its own.
+// eachMount runs test for each version of the protocol and security flavor,
+// with the configuration of a connector using a directory of its own.
 func eachMount(t *testing.T, test func(t *testing.T, cfg map[string]string)) {
 	tc.SkipIfProviderIsNotHealthy(t)
 	srv := startOnce()
@@ -171,24 +172,27 @@ func eachMount(t *testing.T, test func(t *testing.T, cfg map[string]string)) {
 		t.Fatal(srv.err)
 	}
 
-	for _, sec := range []string{"sys", "krb5", "krb5i", "krb5p"} {
-		t.Run(sec, func(t *testing.T) {
-			t.Parallel()
-			cfg := map[string]string{
-				"location": "nfs://127.0.0.1/srv/" + sec,
-				"root":     "/alice/" + strings.ReplaceAll(t.Name(), "/", "-"),
-				"sec":      sec,
-			}
-			if sec == "sys" {
-				cfg["uid"] = "1001"
-			} else {
-				cfg["principal"] = "alice"
-				cfg["keytab"] = srv.keytab
-				cfg["krb5_conf"] = srv.krb5Conf
-				cfg["service_principal"] = "nfs/server.nfs.test"
-			}
-			test(t, cfg)
-		})
+	for _, version := range []string{"3", "4.0", "4.1", "4.2"} {
+		for _, sec := range []string{"sys", "krb5", "krb5i", "krb5p"} {
+			t.Run("v"+version+"/"+sec, func(t *testing.T) {
+				t.Parallel()
+				cfg := map[string]string{
+					"location": "nfs://127.0.0.1/srv/" + sec,
+					"root":     "/alice/" + strings.ReplaceAll(t.Name(), "/", "-"),
+					"version":  version,
+					"sec":      sec,
+				}
+				if sec == "sys" {
+					cfg["uid"] = "1001"
+				} else {
+					cfg["principal"] = "alice"
+					cfg["keytab"] = srv.keytab
+					cfg["krb5_conf"] = srv.krb5Conf
+					cfg["service_principal"] = "nfs/server.nfs.test"
+				}
+				test(t, cfg)
+			})
+		}
 	}
 }
 
@@ -581,6 +585,7 @@ func TestTreeRoundTrip(t *testing.T) {
 		"/a.txt":   []byte("alpha"),
 		"/empty":   {},
 		"/sub/big": big,
+		// deeper than a server takes operations in one NFSv4 COMPOUND
 		"/deep" + strings.Repeat("/d", 60) + "/é": []byte("deep"),
 	}
 
@@ -624,8 +629,9 @@ func TestTreeRoundTrip(t *testing.T) {
 				t.Errorf("backup %s: %v", r.Pathname, r.Err)
 				continue
 			}
-			if r.FileInfo.Uid() != 1001 {
-				t.Errorf("%s belongs to %d", r.Pathname, r.FileInfo.Uid())
+			// Ganesha names the owners over NFSv4.
+			if r.FileInfo.Uid() != 1001 && !strings.HasPrefix(r.FileInfo.Username(), "alice@") {
+				t.Errorf("%s belongs to %d %q", r.Pathname, r.FileInfo.Uid(), r.FileInfo.Username())
 			}
 			if !r.FileInfo.Mode().IsRegular() {
 				continue
@@ -655,7 +661,7 @@ func TestKerberosExportRefusesSys(t *testing.T) {
 			t.Skip("not a Kerberos export")
 		}
 		s, err := NewStore(context.Background(), "nfs", map[string]string{
-			"location": cfg["location"], "root": cfg["root"], "uid": "1001",
+			"location": cfg["location"], "root": cfg["root"], "version": cfg["version"], "uid": "1001",
 		})
 		if err != nil {
 			return
