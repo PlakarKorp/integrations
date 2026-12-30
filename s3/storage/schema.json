@@ -79,6 +79,11 @@
       "type": "string",
       "minLength": 1,
       "description": "Base64-encoded 256-bit (32-byte) customer-provided AES-256 key for SSE-C server-side encryption"
+    },
+    "response_header_timeout": {
+      "type": "string",
+      "default": "5s",
+      "description": "How long to wait for the server to start answering a request before retrying it, as a Go duration (e.g. \"60s\", \"2m\"). Must be positive"
     }
   }
 }

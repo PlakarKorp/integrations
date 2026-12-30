@@ -255,10 +255,6 @@ func TestGetReusesConnections(t *testing.T) {
 }
 
 func TestGetRetriesStalledRequest(t *testing.T) {
-	saved := responseHeaderTimeout
-	responseHeaderTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { responseHeaderTimeout = saved })
-
 	var requests atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requests.Add(1) == 1 {
@@ -281,11 +277,12 @@ func TestGetRetriesStalledRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := NewStore(context.Background(), "s3", map[string]string{
-		"location":          "s3://" + u.Host + "/bucket",
-		"access_key":        "test",
-		"secret_access_key": "test",
-		"use_tls":           "false",
-		"region":            "us-east-1",
+		"location":                "s3://" + u.Host + "/bucket",
+		"access_key":              "test",
+		"secret_access_key":       "test",
+		"use_tls":                 "false",
+		"region":                  "us-east-1",
+		"response_header_timeout": "100ms",
 	})
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -306,6 +303,119 @@ func TestGetRetriesStalledRequest(t *testing.T) {
 	}
 	if n := requests.Load(); n != 2 {
 		t.Errorf("%d requests, want 2", n)
+	}
+}
+
+// A server slower than response_header_timeout costs a retry, one that answers
+// within it does not.
+func TestGetFromSlowServer(t *testing.T) {
+	const delay = 300 * time.Millisecond
+
+	tests := []struct {
+		name         string
+		timeout      string
+		wantRequests int64
+	}{
+		{name: "timeout shorter than the answer", timeout: "100ms", wantRequests: 2},
+		{name: "timeout longer than the answer", timeout: "1m", wantRequests: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 {
+					select {
+					case <-time.After(delay):
+					case <-r.Context().Done():
+						return
+					}
+				}
+				w.Header().Set("Last-Modified", "Mon, 07 Sep 2026 00:00:00 GMT")
+				w.Header().Set("ETag", `"etag"`)
+				w.Header().Set("Content-Range", "bytes 0-3/4")
+				w.WriteHeader(http.StatusPartialContent)
+				if _, err := w.Write([]byte("data")); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			u, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := NewStore(context.Background(), "s3", map[string]string{
+				"location":                "s3://" + u.Host + "/bucket",
+				"access_key":              "test",
+				"secret_access_key":       "test",
+				"use_tls":                 "false",
+				"region":                  "us-east-1",
+				"response_header_timeout": tt.timeout,
+			})
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+
+			rd, err := st.Get(context.Background(), integration.StorageResourcePackfile, 0, integration.MAC{}, &integration.Range{Offset: 0, Length: 4})
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			defer func() { _ = rd.Close() }()
+
+			data, err := io.ReadAll(rd)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if string(data) != "data" {
+				t.Errorf("read %q, want %q", data, "data")
+			}
+			if n := requests.Load(); n != tt.wantRequests {
+				t.Errorf("%d requests, want %d", n, tt.wantRequests)
+			}
+		})
+	}
+}
+
+func TestParseResponseHeaderTimeout(t *testing.T) {
+	tests := []struct {
+		name   string
+		config map[string]string
+		want   time.Duration
+	}{
+		{name: "unset", config: map[string]string{}, want: 5 * time.Second},
+		{name: "empty", config: map[string]string{"response_header_timeout": ""}, want: 5 * time.Second},
+		{name: "seconds", config: map[string]string{"response_header_timeout": "60s"}, want: time.Minute},
+		{name: "minutes and seconds", config: map[string]string{"response_header_timeout": "1m30s"}, want: 90 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseResponseHeaderTimeout(tt.config)
+			if err != nil {
+				t.Fatalf("parseResponseHeaderTimeout: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewStoreRejectsInvalidResponseHeaderTimeout(t *testing.T) {
+	for _, value := range []string{"soon", "60", "0", "0s", "-5s"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := NewStore(context.Background(), "s3", map[string]string{
+				"location":                "s3://localhost/bucket",
+				"response_header_timeout": value,
+			})
+			if err == nil {
+				t.Fatal("NewStore: want an error, got none")
+			}
+			if !strings.Contains(err.Error(), "invalid response_header_timeout") {
+				t.Fatalf("NewStore: unexpected error: %v", err)
+			}
+		})
 	}
 }
 

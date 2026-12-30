@@ -44,10 +44,10 @@ import (
 // repository configuration, never anywhere near this size.
 const maxConfigSize = 2 << 10
 
-// responseHeaderTimeout bounds how long a request waits for the server to
-// start answering: if the provider takes longer than this, minio-go gives up
-// and retries the request.
-var responseHeaderTimeout = 5 * time.Second
+// defaultResponseHeaderTimeout bounds how long a request waits for the server
+// to start answering: if the provider takes longer than this, minio-go gives up
+// and retries the request. The response_header_timeout option overrides it.
+const defaultResponseHeaderTimeout = 5 * time.Second
 
 type Store struct {
 	minioClient  *minio.Client
@@ -61,6 +61,24 @@ type Store struct {
 
 func init() {
 	_ = integration.RegisterStore("s3", 0, NewStore)
+}
+
+func parseResponseHeaderTimeout(storeConfig map[string]string) (time.Duration, error) {
+	value, ok := storeConfig["response_header_timeout"]
+	if !ok || value == "" {
+		return defaultResponseHeaderTimeout, nil
+	}
+
+	timeout, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid response_header_timeout: %w", err)
+	}
+	// net/http takes zero or less as no timeout: a stalled request would then
+	// hang forever.
+	if timeout <= 0 {
+		return 0, fmt.Errorf("invalid response_header_timeout: %q is not a positive duration", value)
+	}
+	return timeout, nil
 }
 
 func NewStore(ctx context.Context, proto string, storeConfig map[string]string) (integration.Store, error) {
@@ -107,6 +125,11 @@ func NewStore(ctx context.Context, proto string, storeConfig map[string]string) 
 			return nil, errors.New("invalid virtual_host value")
 		}
 		virtualHost = tmp
+	}
+
+	responseHeaderTimeout, err := parseResponseHeaderTimeout(storeConfig)
+	if err != nil {
+		return nil, err
 	}
 
 	endpoint := storeConfig["endpoint"]
