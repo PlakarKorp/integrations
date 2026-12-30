@@ -7,8 +7,19 @@
   "properties": {
     "location": {
       "type": "string",
-      "pattern": "^xcp-ng-instance://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-      "description": "VM to restore onto, as xcp-ng-instance://<vm-uuid>"
+      "pattern": "^xcp-ng-instance://(spawn|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+      "description": "xcp-ng-instance://spawn to restore to a new VM, left halted, or xcp-ng-instance://<vm-uuid> to restore onto that VM (not implemented yet)"
+    },
+    "sr_uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "SR for the disks of a new VM; the pool's default SR if not set"
+    },
+    "network_adapter_restore_mode": {
+      "type": "string",
+      "enum": ["preserve", "remove"],
+      "default": "preserve",
+      "description": "NICs of a new VM: preserve recreates them with their MAC, and fails if a network is not on the pool, by UUID or by name; remove restores the VM without NICs"
     },
     "xapi_url": {
       "type": "string",

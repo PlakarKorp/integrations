@@ -25,6 +25,54 @@ func ParseLocation(location string) (string, error) {
 	return loc.Host, nil
 }
 
+// SpawnLocation is the host part of the location that restores to a new VM.
+const SpawnLocation = "spawn"
+
+// ParseRestoreLocation is ParseLocation, but returns "" for
+// xcp-ng-instance://spawn.
+func ParseRestoreLocation(location string) (string, error) {
+	if location == protocolName+"://"+SpawnLocation {
+		return "", nil
+	}
+	return ParseLocation(location)
+}
+
+const nicModeParam = "network_adapter_restore_mode"
+
+// NICMode says what a restore does with the NICs of the VM.
+type NICMode string
+
+const (
+	// NICModePreserve recreates every NIC, and fails if one of their
+	// networks is missing.
+	NICModePreserve NICMode = "preserve"
+	// NICModeRemove restores the VM without NICs.
+	NICModeRemove NICMode = "remove"
+)
+
+// SpawnOptions are the choices for a restore to a new VM.
+type SpawnOptions struct {
+	// SRUUID is the SR for the disks, the pool's default one if empty.
+	SRUUID  string
+	NICMode NICMode
+}
+
+// ParseSpawnOptions returns the spawn options from the exporter params.
+func ParseSpawnOptions(params map[string]string) (SpawnOptions, error) {
+	opts := SpawnOptions{SRUUID: params["sr_uuid"], NICMode: NICMode(params[nicModeParam])}
+	if opts.SRUUID != "" && !uuidRe.MatchString(opts.SRUUID) {
+		return SpawnOptions{}, fmt.Errorf("invalid sr_uuid %q", opts.SRUUID)
+	}
+	switch opts.NICMode {
+	case "":
+		opts.NICMode = NICModePreserve
+	case NICModePreserve, NICModeRemove:
+	default:
+		return SpawnOptions{}, fmt.Errorf("%s must be %s or %s, got %q", nicModeParam, NICModePreserve, NICModeRemove, opts.NICMode)
+	}
+	return opts, nil
+}
+
 // ParseConfig returns the XAPI connection settings from the importer params.
 func ParseConfig(params map[string]string) (xapi.Config, error) {
 	if params["xapi_url"] == "" {

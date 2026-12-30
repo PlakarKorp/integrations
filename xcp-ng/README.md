@@ -1,8 +1,7 @@
 # XCP-ng
 
-Plakar inventory for XCP-ng, through the Xen Orchestra REST API.
-
-Backup and restore are not implemented yet.
+Plakar inventory for XCP-ng, through the Xen Orchestra REST API, and backup
+and restore of its VMs, through XAPI.
 
 ## Inventory
 
@@ -43,6 +42,42 @@ Build and install the package:
 make package
 plakar pkg add ./xcp-ng_v0.0.1_*.ptar
 ```
+
+## Restore
+
+Restores a backup to a new VM, on any pool: it does not need to know the
+original.
+
+```sh
+plakar destination add dr xcp-ng-instance://spawn xapi_url=https://pool-master xapi_username=root xapi_password=...
+plakar at @store restore -to @dr <snapshot>:/
+```
+
+The VM is left halted. It has the name, MACs and addresses of the original,
+so check that one is off before starting it. If the restore fails, the new VM
+and its disks are removed.
+
+Interrupting plakar 1.1.8 kills the restore before it can clean up: no VM is
+created, but the disks written so far stay on the SR, with `plakar-restore` in
+their `other_config`. Remove them by hand.
+
+### Configuration
+
+| Key | Description |
+|-----|-------------|
+| `location` | `xcp-ng-instance://spawn` for a new VM. Restoring onto an existing one is not implemented yet |
+| `xapi_url` | URL of the pool master, e.g. `https://xcp.example.com` |
+| `xapi_username`, `xapi_password` | XAPI credentials |
+| `sr_uuid` | SR for the disks; the pool's default SR if not set |
+| `network_adapter_restore_mode` | `preserve` (default) recreates the NICs with their MAC, and fails if a network is not on the pool, by UUID or by a name only one network has. `remove` restores the VM without NICs |
+| `tls_insecure_no_verify` | Disable TLS certificate verification (default `false`); for testing only |
+| `insecure` | Allow an `http://` `xapi_url`, which sends the password in cleartext (default `false`); for testing only |
+
+### Limits
+
+- Disks take their full size on the SR, even a thin provisioned one.
+- A VM with a virtual TPM is refused: the TPM is not part of the backup.
+- CD drives, GPUs and PCI devices are not recreated.
 
 ## Trademarks
 
