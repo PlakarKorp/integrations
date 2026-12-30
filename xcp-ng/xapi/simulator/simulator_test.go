@@ -677,3 +677,54 @@ func TestXAPIClient(t *testing.T) {
 	require.NoError(t, c.Logout(ctx))
 	assert.Zero(t, sim.Sessions())
 }
+
+func TestVBDDestroy(t *testing.T) {
+	sim := simulator.New(t)
+	disks := []simulator.Disk{{Contents: []byte("root")}}
+	vm := sim.AddVM(simulator.VM{Disks: disks, Record: map[string]any{"power_state": "Halted"}})
+	running := sim.AddVM(simulator.VM{Disks: disks})
+	session := login(t, sim)
+
+	result[string](t, sim, "VBD.destroy", session, vm.Disks[0].VBD.Ref)
+
+	assert.False(t, sim.Exists(vm.Disks[0].VBD.Ref))
+	assert.Empty(t, sim.Record(vm.Ref)["VBDs"])
+	assert.Empty(t, sim.Record(vm.Disks[0].VDI.Ref)["VBDs"])
+	assert.Equal(t, "root", string(sim.Contents(vm.Disks[0].VDI.Ref)))
+
+	_, desc := call(t, sim, "VBD.destroy", session, running.Disks[0].VBD.Ref)
+	assert.Equal(t, "OPERATION_NOT_ALLOWED", desc[0])
+	assert.True(t, sim.Exists(running.Disks[0].VBD.Ref))
+}
+
+func TestMapFields(t *testing.T) {
+	sim, vm := pool(t)
+	session := login(t, sim)
+
+	result[string](t, sim, "VM.add_to_other_config", session, vm.Ref, "key", "value")
+	assert.Equal(t, "value", sim.Record(vm.Ref)["other_config"].(map[string]any)["key"])
+
+	_, desc := call(t, sim, "VM.add_to_other_config", session, vm.Ref, "key", "other")
+	assert.Equal(t, []string{"MAP_DUPLICATE_KEY", "VM", "other_config", vm.Ref, "key"}, desc)
+
+	for range 2 { // no error when it is gone already
+		result[string](t, sim, "VM.remove_from_other_config", session, vm.Ref, "key")
+	}
+	assert.NotContains(t, sim.Record(vm.Ref)["other_config"], "key")
+
+	_, desc = call(t, sim, "VM.add_to_name_label", session, vm.Ref, "key", "value")
+	assert.Equal(t, []string{"MESSAGE_METHOD_UNKNOWN", "VM.add_to_name_label"}, desc)
+}
+
+func TestVMStartBlocked(t *testing.T) {
+	sim := simulator.New(t)
+	vm := sim.AddVM(simulator.VM{Record: map[string]any{"power_state": "Halted"}})
+	session := login(t, sim)
+	result[string](t, sim, "VM.add_to_blocked_operations", session, vm.Ref, "start", "busy")
+
+	_, desc := call(t, sim, "VM.start", session, vm.Ref, false, true)
+	assert.Equal(t, []string{"OPERATION_BLOCKED", vm.Ref, "busy"}, desc)
+
+	result[string](t, sim, "VM.remove_from_blocked_operations", session, vm.Ref, "start")
+	result[string](t, sim, "VM.start", session, vm.Ref, false, false)
+}

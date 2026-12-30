@@ -61,6 +61,7 @@ func vmDefaults() map[string]any {
 		"actions_after_crash":    "restart",
 		"recommendations":        "",
 		"VTPMs":                  []any{},
+		"blocked_operations":     map[string]any{},
 		"bios_strings":           map[string]any{},
 	}
 }

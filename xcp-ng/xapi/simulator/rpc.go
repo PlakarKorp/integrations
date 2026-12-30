@@ -75,6 +75,7 @@ var methods = map[string]method{
 	"VM.start":                    {arity: 3, fn: (*Simulator).vmStart},
 	"VM.set_bios_strings":         {arity: 2, fn: (*Simulator).vmSetBIOSStrings},
 	"VBD.create":                  {arity: 1, fn: (*Simulator).vbdCreate},
+	"VBD.destroy":                 {arity: 1, fn: (*Simulator).vbdDestroy},
 	"VIF.create":                  {arity: 1, fn: (*Simulator).vifCreate},
 	"network.get_by_name_label":   {arity: 1, fn: (*Simulator).networkGetByNameLabel},
 	"VDI.create":                  {arity: 1, fn: (*Simulator).vdiCreate},
@@ -103,12 +104,23 @@ func lookup(name string) (method, bool) {
 	case "get_all_records":
 		return method{arity: 0, fn: getAllRecords(class)}, true
 	}
+	if field, ok := strings.CutPrefix(op, "add_to_"); ok && isMap(class, field) {
+		return method{arity: 3, fn: addToMap(class, field)}, true
+	}
+	if field, ok := strings.CutPrefix(op, "remove_from_"); ok && isMap(class, field) {
+		return method{arity: 2, fn: removeFromMap(class, field)}, true
+	}
 	if field, ok := strings.CutPrefix(op, "get_"); ok {
 		if _, known := defaults[class]()[field]; known {
 			return method{arity: 1, fn: getField(class, field)}, true
 		}
 	}
 	return method{}, false
+}
+
+func isMap(class, field string) bool {
+	_, ok := defaults[class]()[field].(map[string]any)
+	return ok
 }
 
 func (s *Simulator) serveRPC(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +278,58 @@ func getField(class, field string) func(*Simulator, string, []any) (any, error) 
 		}
 		return deepCopy(o.fields[field]), nil
 	}
+}
+
+func addToMap(class, field string) func(*Simulator, string, []any) (any, error) {
+	return func(s *Simulator, _ string, params []any) (any, error) {
+		m, ref, key, err := s.mapParam(class, field, params)
+		if err != nil {
+			return nil, err
+		}
+		value, err := stringParam(params, 2)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := m[key]; ok {
+			return nil, Error{"MAP_DUPLICATE_KEY", class, field, ref, key}
+		}
+		m[key] = value
+		return "", nil
+	}
+}
+
+// removeFromMap answers as if it had worked for a key that is not there, as
+// XAPI does.
+func removeFromMap(class, field string) func(*Simulator, string, []any) (any, error) {
+	return func(s *Simulator, _ string, params []any) (any, error) {
+		m, _, key, err := s.mapParam(class, field, params)
+		if err != nil {
+			return nil, err
+		}
+		delete(m, key)
+		return "", nil
+	}
+}
+
+// mapParam returns the map field of the object in params, its ref, and the
+// key to change.
+func (s *Simulator) mapParam(class, field string, params []any) (m map[string]any, ref, key string, err error) {
+	if ref, err = stringParam(params, 0); err != nil {
+		return nil, "", "", err
+	}
+	if key, err = stringParam(params, 1); err != nil {
+		return nil, "", "", err
+	}
+	o, err := s.get(class, ref)
+	if err != nil {
+		return nil, "", "", err
+	}
+	m, ok := o.fields[field].(map[string]any)
+	if !ok {
+		m = map[string]any{}
+		o.fields[field] = m
+	}
+	return m, ref, key, nil
 }
 
 func getByUUID(class string) func(*Simulator, string, []any) (any, error) {
