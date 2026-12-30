@@ -10,7 +10,6 @@ import (
 	"log"
 	"maps"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/PlakarKorp/integration-sdk"
@@ -18,14 +17,6 @@ import (
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
 	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 )
-
-// oldNICsPath is where backups held the NICs before nicsPath.
-const oldNICsPath = "/nics.json"
-
-// maxConfigSize caps the JSON files of a backup held in memory.
-const maxConfigSize = 16 << 20
-
-var diskPathRe = regexp.MustCompile(`^/block-storage/disk-([0-9]+)/(\.METADATA\.json|disk\.raw)$`)
 
 // settableBIOSStrings are the BIOS strings XAPI lets us set. It adds the
 // others itself.
@@ -39,10 +30,7 @@ type spawn struct {
 	transfer *transfer.HTTP
 	opts     SpawnOptions
 
-	config *xenapi.VMRecord
-	nics   []nic
-	disks  map[string]*spawnDisk // by slot
-	slots  []string              // of all the VM's disks, nil in older backups
+	restoreSource
 
 	// Set by check, once nothing stands in the way of the restore.
 	staging  *Staging
@@ -52,14 +40,8 @@ type spawn struct {
 	restored bool // vm is complete, and stays whatever happens next
 }
 
-type spawnDisk struct {
-	metadata *disk
-	vdi      xenapi.VDIRef
-}
-
 // run restores the records, or leaves nothing behind on error.
 func (s *spawn) run(ctx context.Context, records <-chan *integration.Record, results chan<- *integration.Result) (err error) {
-	s.disks = map[string]*spawnDisk{}
 	defer func() {
 		if err != nil && !s.restored {
 			// A cancelled restore must still clean up.
@@ -68,74 +50,13 @@ func (s *spawn) run(ctx context.Context, records <-chan *integration.Record, res
 			}
 		}
 	}()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case record, ok := <-records:
-			if !ok {
-				if err := s.finish(ctx); err != nil {
-					return err
-				}
-				return s.start(ctx)
-			}
-			if err := s.restore(ctx, record); err != nil {
-				err = fmt.Errorf("%s: %w", record.Pathname, err)
-				select {
-				case results <- &integration.Result{Record: *record, Err: err}:
-				case <-ctx.Done():
-				}
-				// Closing a disk may first read all that is left of it.
-				go func() { _ = record.Close() }()
-				return err
-			}
-			select {
-			case results <- record.Ok():
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-	}
-}
-
-func (s *spawn) restore(ctx context.Context, record *integration.Record) error {
-	switch {
-	case record.Err != nil:
-		return record.Err
-	case record.IsXattr, record.FileInfo.IsDir(), record.Pathname == vmMetadataPath:
-		return nil
-	case record.Pathname == vmConfigPath:
-		return decodeFile(record, &s.config)
-	case record.Pathname == nicsPath, record.Pathname == oldNICsPath:
-		return decodeFile(record, &s.nics)
-	case record.Pathname == disksPath:
-		return decodeFile(record, &s.slots)
-	}
-
-	match := diskPathRe.FindStringSubmatch(record.Pathname)
-	if match == nil {
-		return errors.New("not part of a vm backup")
-	}
-	slot, name := match[1], match[2]
-	d := s.disks[slot]
-	if d == nil {
-		d = &spawnDisk{}
-		s.disks[slot] = d
-	}
-	if name == ".METADATA.json" {
-		return decodeFile(record, &d.metadata)
-	}
-	if d.metadata == nil {
-		return errors.New("arrived before its metadata")
-	}
-	if err := s.check(ctx); err != nil {
+	if err := s.walk(ctx, records, results, s.writeDisk); err != nil {
 		return err
 	}
-	return s.writeDisk(ctx, d, record.Reader)
-}
-
-func decodeFile(record *integration.Record, out any) error {
-	return json.NewDecoder(io.LimitReader(record.Reader, maxConfigSize)).Decode(out)
+	if err := s.finish(ctx); err != nil {
+		return err
+	}
+	return s.start(ctx)
 }
 
 // check fails with everything that stands in the way of the restore, before
@@ -264,7 +185,10 @@ func (s *spawn) findNetwork(ctx context.Context, network xenapi.NetworkRecord) (
 	return refs[0], nil
 }
 
-func (s *spawn) writeDisk(ctx context.Context, d *spawnDisk, r io.Reader) error {
+func (s *spawn) writeDisk(ctx context.Context, _ string, d *restoreDisk, r io.Reader) error {
+	if err := s.check(ctx); err != nil {
+		return err
+	}
 	if d.metadata.Format != diskFormat {
 		return fmt.Errorf("unsupported disk format %q", d.metadata.Format)
 	}
@@ -285,15 +209,7 @@ func (s *spawn) finish(ctx context.Context) error {
 	if err := s.checkDisks(); err != nil {
 		return err
 	}
-	slots := slices.SortedFunc(maps.Keys(s.disks), func(a, b string) int {
-		return cmp.Compare(deviceSlot(a), deviceSlot(b))
-	})
-	for _, slot := range slots {
-		if s.disks[slot].vdi.IsNull() {
-			return fmt.Errorf("disk %s has no contents in the backup", slot)
-		}
-	}
-
+	slots := sortedSlots(s.disks)
 	record, err := portableConfig(s.config.Raw)
 	if err != nil {
 		return err
@@ -349,27 +265,6 @@ func (s *spawn) finish(ctx context.Context) error {
 	}
 	s.restored = true
 	log.Printf("xcp-ng: restored vm %s as %s (%s), halted", s.config.UUID, created.UUID, created.NameLabel)
-	return nil
-}
-
-// checkDisks fails if a disk of the VM never arrived.
-func (s *spawn) checkDisks() error {
-	if s.slots == nil {
-		if len(s.disks) == 0 {
-			return errors.New("no disks in the backup")
-		}
-		log.Printf("xcp-ng: the backup has no %s, cannot tell whether a disk is missing: restored %d", disksPath, len(s.disks))
-		return nil
-	}
-	var missing []string
-	for _, slot := range s.slots {
-		if s.disks[slot] == nil {
-			missing = append(missing, slot)
-		}
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("disks %s of the vm are not in the backup", strings.Join(missing, ", "))
-	}
 	return nil
 }
 

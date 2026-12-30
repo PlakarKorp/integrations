@@ -19,23 +19,6 @@ func newExporter(t *testing.T, sim *simulator.Simulator, vmUUID string) integrat
 	return exp
 }
 
-// runExport runs Export with no records and returns its error once it has
-// closed results.
-func runExport(exp integration.Exporter, meta map[string]string) error {
-	records := make(chan *integration.Record)
-	close(records)
-	results := make(chan *integration.Result)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range results {
-		}
-	}()
-	err := exp.Export(context.Background(), meta, records, results)
-	<-done
-	return err
-}
-
 func TestNewExporterLogsInAndCloseLogsOut(t *testing.T) {
 	ctx := context.Background()
 	sim := simulator.New(t)
@@ -66,6 +49,38 @@ func TestNewExporterRejectsBadConfig(t *testing.T) {
 	}
 }
 
+func TestNewExporterRefusesParamsItWouldIgnore(t *testing.T) {
+	const spawn, uuid = "xcp-ng-instance://spawn", "11111111-2222-3333-4444-555555555555"
+	const inPlace = "xcp-ng-instance://" + vmUUID
+	for _, tc := range []struct{ location, name, value, dflt string }{
+		{inPlace, "sr_uuid", uuid, ""},
+		{inPlace, "vm_name", "copy", ""},
+		{inPlace, "start_vm", "true", "false"},
+		{inPlace, "network_adapter_restore_mode", "remove", "preserve"},
+		{inPlace, "restore_mac_address", "false", "true"},
+		{inPlace, "network_mapping", "lan=" + uuid, ""},
+		{inPlace, "network_recovery_uuid", uuid, ""},
+		{spawn, "delete_orphan_disks", "true", "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			sim := simulator.New(t)
+			p := params(sim, vmUUID, simulator.Password)
+			p["location"] = tc.location
+
+			p[tc.name] = tc.value
+			_, err := instance.NewExporter(ctx, &integration.Options{}, "xcp-ng-instance", p)
+			require.ErrorContains(t, err, tc.name)
+			assert.Empty(t, called(sim))
+
+			p[tc.name] = tc.dflt
+			exp, err := instance.NewExporter(ctx, &integration.Options{}, "xcp-ng-instance", p)
+			require.NoError(t, err)
+			require.NoError(t, exp.Close(ctx))
+		})
+	}
+}
+
 func TestExporterPing(t *testing.T) {
 	sim := simulator.New(t)
 	vm := snapshottableVM(sim)
@@ -86,34 +101,4 @@ func TestExporterPing(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestExportChecksMetadataBeforeRestoring(t *testing.T) {
-	sim := simulator.New(t)
-	vm := snapshottableVM(sim)
-
-	for name, tc := range map[string]struct {
-		meta    map[string]string
-		wantErr string
-	}{
-		"no metadata":     {meta: nil, wantErr: "version"},
-		"unknown version": {meta: map[string]string{"version": "999", "vm_uuid": vm.UUID}, wantErr: "version"},
-		"other vm":        {meta: map[string]string{"version": "1", "vm_uuid": vmUUID}, wantErr: vmUUID},
-	} {
-		t.Run(name, func(t *testing.T) {
-			exp := newExporter(t, sim, vm.UUID)
-			err := runExport(exp, tc.meta)
-			require.ErrorContains(t, err, tc.wantErr)
-			assert.NotErrorIs(t, err, instance.ErrRestoreNotImplemented)
-		})
-	}
-}
-
-func TestExportIsNotImplemented(t *testing.T) {
-	sim := simulator.New(t)
-	vm := snapshottableVM(sim)
-	exp := newExporter(t, sim, vm.UUID)
-
-	err := runExport(exp, map[string]string{"version": "1", "vm_uuid": vm.UUID})
-	require.ErrorIs(t, err, instance.ErrRestoreNotImplemented)
 }

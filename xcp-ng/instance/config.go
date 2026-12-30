@@ -3,8 +3,10 @@ package instance
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,6 +45,7 @@ const (
 	macParam      = "restore_mac_address"
 	mappingParam  = "network_mapping"
 	recoveryParam = "network_recovery_uuid"
+	orphansParam  = "delete_orphan_disks"
 )
 
 // NICMode says what a restore does with the NICs of the VM.
@@ -75,6 +78,36 @@ type SpawnOptions struct {
 	VMName string
 	// StartVM starts the VM once it is restored.
 	StartVM bool
+}
+
+// Params that only one kind of restore uses, with their default.
+var (
+	spawnParams = map[string]string{
+		"sr_uuid":     "",
+		"vm_name":     "",
+		"start_vm":    "false",
+		nicModeParam:  string(NICModePreserve),
+		macParam:      "true",
+		mappingParam:  "",
+		recoveryParam: "",
+	}
+	inPlaceParams = map[string]string{orphansParam: "false"}
+)
+
+// validateRestoreParams refuses the params that the restore would ignore: those
+// for a new VM when restoring onto vmUUID, and the reverse when it is empty.
+// Their defaults are fine, as they may have been filled in from the schema.
+func validateRestoreParams(vmUUID string, params map[string]string) error {
+	unused, target := spawnParams, "an existing vm"
+	if vmUUID == "" {
+		unused, target = inPlaceParams, "a new vm"
+	}
+	for _, name := range slices.Sorted(maps.Keys(unused)) {
+		if value := params[name]; value != "" && value != unused[name] {
+			return fmt.Errorf("%s=%s cannot be used when restoring to %s", name, value, target)
+		}
+	}
+	return nil
 }
 
 // ParseSpawnOptions returns the spawn options from the exporter params.
