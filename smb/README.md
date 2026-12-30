@@ -9,7 +9,7 @@ the standard way to share folders ("shares") across a LAN.
 This integration speaks **SMB2/3 directly over TCP** — it does not rely on a
 kernel mount or a system `smbclient`, and needs no root privileges. It uses the
 [PlakarKorp/go-smb](https://github.com/PlakarKorp/go-smb) library and
-authenticates with NTLMv2.
+authenticates with NTLMv2 or Kerberos.
 
 This integration allows:
 
@@ -38,9 +38,22 @@ The supported configuration options are:
 * `root`: path to walk/restore, or to the repository when used as storage,
   relative to the share (default: the whole share).
 * `port`: SMB TCP port (default `445`).
-* `username` / `password`: NTLM credentials, if not given in the URL userinfo.
-  Anonymous access uses `Guest`.
-* `domain`: NTLM authentication domain or workgroup.
+* `username` / `password`: credentials, if not given in the URL userinfo.
+  Anonymous access uses `Guest` (NTLM only).
+* `domain`: NTLM domain or workgroup, or Kerberos realm (default: the
+  `default_realm` of `krb5.conf`).
+* `auth`: `ntlm` (default) or `kerberos`.
+
+With `auth=kerberos`:
+
+* `keytab`: keytab holding the key of `username`, instead of a password.
+* `ccache`: credential cache file. Without a password, a keytab or this option,
+  `$KRB5CCNAME` is used. Only file caches are supported, not the macOS
+  (`API:`) or Linux keyring ones.
+* `krb5_conf`: path to `krb5.conf` (default: `$KRB5_CONFIG` or
+  `/etc/krb5.conf`).
+* `spn`: service principal of the server (default: `cifs/<host>`). Set it when
+  the location uses an IP address or an alias.
 
 ---
 
@@ -62,13 +75,18 @@ $ plakar restore -to smb://alice:secret@nas.example.com/restore abc
 $ plakar store add nas smb://nas.example.com/backups/plakar username=alice password=secret
 $ plakar at @nas create
 $ plakar at @nas backup /home/alice
+
+# back up with Kerberos, from a keytab
+$ plakar backup -o auth=kerberos -o username=backup -o keytab=/etc/backup.keytab \
+    smb://nas.example.com/documents
 ```
 
 ---
 
 ## Limitations
 
-* Authentication is **NTLMv2**; Kerberos is not supported.
+* With a credential cache, a backup or restore cannot outlast the TGT in it on
+  a server that enforces ticket expiry. A password or a keytab has no such limit.
 * SMB has no native Unix ownership or permission model: imported files carry a
   mode synthesized from DOS attributes (directory / read-only), and **uid/gid,
   inode and link count are not available**. On restore, file contents,

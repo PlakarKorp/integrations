@@ -42,7 +42,33 @@
     },
     "domain": {
       "type": "string",
-      "description": "NTLM authentication domain / workgroup"
+      "description": "NTLM authentication domain / workgroup, or Kerberos realm (default: the default_realm of krb5.conf)"
+    },
+    "auth": {
+      "type": "string",
+      "enum": ["ntlm", "kerberos"],
+      "default": "ntlm",
+      "description": "Authentication mechanism"
+    },
+    "krb5_conf": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to krb5.conf (default: $KRB5_CONFIG or /etc/krb5.conf)"
+    },
+    "keytab": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Kerberos keytab holding the key of username"
+    },
+    "ccache": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Kerberos credential cache file (default: $KRB5CCNAME when neither password nor keytab is set)"
+    },
+    "spn": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Service principal of the server (default: cifs/<host>)"
     }
   },
   "allOf": [

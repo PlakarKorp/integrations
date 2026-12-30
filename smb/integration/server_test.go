@@ -54,6 +54,7 @@ func TestMain(m *testing.M) {
 	if serverCtr != nil {
 		_ = serverCtr.Terminate(context.Background(), testcontainers.StopTimeout(0))
 	}
+	ad.stop()
 	os.Exit(code)
 }
 
