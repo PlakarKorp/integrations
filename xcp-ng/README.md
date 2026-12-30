@@ -143,7 +143,9 @@ plakar at @store restore -to @dr -o network_recovery_uuid=<uuid> -o vm_name=web-
 
 ### Limits
 
-- Disks take their full size on the SR, even a thin provisioned one.
+- Zeros are left out on `ext`, `nfs` and `smb` SRs, so disks take about the room of
+  their data. On other SRs they take their full size. Either way, the SR must have
+  room for the full size when the restore starts.
 - A VM with a virtual TPM cannot be restored to a new VM: the TPM is not part of
   the backup.
 - CD drives, GPUs and PCI devices are not recreated on a new VM.
