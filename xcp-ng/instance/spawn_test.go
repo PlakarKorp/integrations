@@ -56,12 +56,18 @@ func backupVM(t *testing.T, sim *simulator.Simulator, vm simulator.VMObjects) ma
 	return files
 }
 
-// spawnVM restores files to a new VM, with params changed by edit, sending
-// them in path order as plakar 1.1.8 does. Later versions send the files at
-// the root first.
+// spawnVM restores files to a new VM, with params changed by edit.
 func spawnVM(ctx context.Context, t *testing.T, sim *simulator.Simulator, files map[string]string, edit map[string]string) error {
 	t.Helper()
-	p := params(sim, "spawn", simulator.Password)
+	return restoreTo(ctx, t, sim, "spawn", files, edit)
+}
+
+// restoreTo restores files to a VM, or to "spawn", with params changed by
+// edit, sending them in path order as plakar 1.1.8 does. Later versions send
+// the files at the root first.
+func restoreTo(ctx context.Context, t *testing.T, sim *simulator.Simulator, target string, files map[string]string, edit map[string]string) error {
+	t.Helper()
+	p := params(sim, target, simulator.Password)
 	maps.Copy(p, edit)
 	exp, err := instance.NewExporter(ctx, &integration.Options{}, "xcp-ng-instance", p)
 	require.NoError(t, err)

@@ -2,7 +2,6 @@ package instance
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -13,10 +12,6 @@ import (
 	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 )
 
-// ErrRestoreNotImplemented is returned by Export until restore lands, so a
-// restore never reports success without having written anything.
-var ErrRestoreNotImplemented = errors.New("restore is not implemented")
-
 // Exporter restores a backup to a new VM, or in place onto the VM it was
 // taken from.
 type Exporter struct {
@@ -25,6 +20,8 @@ type Exporter struct {
 	// vmUUID is the VM to restore onto, "" to spawn a new one.
 	vmUUID string
 	spawn  SpawnOptions
+	// deleteOrphans removes the disks a restore onto a VM replaced.
+	deleteOrphans bool
 
 	// Close cancels a running Export through stop, and waits for it.
 	closing context.Context
@@ -49,6 +46,16 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 	if err != nil {
 		return nil, err
 	}
+	deleteOrphans, err := boolParam(config, orphansParam)
+	if err != nil {
+		return nil, err
+	}
+	if vmUUID != "" && !spawnOpts.isDefault() {
+		return nil, fmt.Errorf("sr_uuid, vm_name, start_vm and the network options are for a new vm, they cannot be used with %s://<vm-uuid>", protocolName)
+	}
+	if vmUUID == "" && deleteOrphans {
+		return nil, fmt.Errorf("%s is meaningless for a new vm", orphansParam)
+	}
 	cfg, err := ParseConfig(config)
 	if err != nil {
 		return nil, err
@@ -68,6 +75,8 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 		api:    xenapi.New(rpc),
 		vmUUID: vmUUID,
 		spawn:  spawnOpts,
+
+		deleteOrphans: deleteOrphans,
 
 		closing: closing,
 		stop:    stop,
@@ -93,10 +102,9 @@ func (exp *Exporter) Ping(ctx context.Context) error {
 	return nil
 }
 
-// Export spawns a VM, or restores onto the target one. For the latter, it
-// checks the backup belongs to the target VM before anything else, so a
-// mismatch fails without touching the VM.
-func (exp *Exporter) Export(ctx context.Context, meta map[string]string, records <-chan *integration.Record, results chan<- *integration.Result) error {
+// Export spawns a VM, or replaces the disks of the target one. A failed
+// restore leaves no new VM behind, and the target one as it was.
+func (exp *Exporter) Export(ctx context.Context, _ map[string]string, records <-chan *integration.Record, results chan<- *integration.Result) error {
 	defer close(results)
 
 	exp.running.Add(1)
@@ -105,25 +113,13 @@ func (exp *Exporter) Export(ctx context.Context, meta map[string]string, records
 	defer cancel()
 	defer context.AfterFunc(exp.closing, cancel)()
 
+	xfer := transfer.NewHTTP(exp.rpc)
 	if exp.vmUUID == "" {
-		s := &spawn{api: exp.api, transfer: transfer.NewHTTP(exp.rpc), opts: exp.spawn}
+		s := &spawn{api: exp.api, transfer: xfer, opts: exp.spawn}
 		return s.run(ctx, records, results)
 	}
-	if err := checkImportMetadata(meta, exp.vmUUID); err != nil {
-		return err
-	}
-	return ErrRestoreNotImplemented
-}
-
-// checkImportMetadata checks the metadata returned by Import.
-func checkImportMetadata(meta map[string]string, vmUUID string) error {
-	if v := meta["version"]; v != metadataVersion {
-		return fmt.Errorf("unsupported backup metadata version %q", v)
-	}
-	if v := meta["vm_uuid"]; v != vmUUID {
-		return fmt.Errorf("backup is of vm %q, not of the target vm %s", v, vmUUID)
-	}
-	return nil
+	p := &inPlace{api: exp.api, transfer: xfer, vmUUID: exp.vmUUID, deleteOrphans: exp.deleteOrphans}
+	return p.run(ctx, records, results)
 }
 
 // Close logs out, once a cancelled Export has cleaned up: it needs the

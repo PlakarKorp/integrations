@@ -43,6 +43,7 @@ const (
 	macParam      = "restore_mac_address"
 	mappingParam  = "network_mapping"
 	recoveryParam = "network_recovery_uuid"
+	orphansParam  = "delete_orphan_disks"
 )
 
 // NICMode says what a restore does with the NICs of the VM.
@@ -75,6 +76,12 @@ type SpawnOptions struct {
 	VMName string
 	// StartVM starts the VM once it is restored.
 	StartVM bool
+}
+
+// isDefault reports whether no option was set, or only to its default.
+func (o SpawnOptions) isDefault() bool {
+	return o.SRUUID == "" && o.NICMode == NICModePreserve && !o.NewMACs && len(o.NetworkMapping) == 0 &&
+		o.RecoveryNetwork == "" && o.VMName == "" && !o.StartVM
 }
 
 // ParseSpawnOptions returns the spawn options from the exporter params.

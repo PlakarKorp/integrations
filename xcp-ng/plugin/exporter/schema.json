@@ -8,7 +8,12 @@
     "location": {
       "type": "string",
       "pattern": "^xcp-ng-instance://(spawn|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
-      "description": "xcp-ng-instance://spawn to restore to a new VM, or xcp-ng-instance://<vm-uuid> to restore onto that VM (not implemented yet)"
+      "description": "xcp-ng-instance://spawn to restore to a new VM, or xcp-ng-instance://<vm-uuid> to replace the disks of that VM, which must be halted"
+    },
+    "delete_orphan_disks": {
+      "type": "boolean",
+      "default": false,
+      "description": "Remove the disks that a restore onto an existing VM replaced, once it is done; they are kept if false"
     },
     "sr_uuid": {
       "type": "string",
