@@ -78,3 +78,14 @@ func TestVDIGetRecord(t *testing.T) {
 	require.Equal(t, xenapi.SRRef("OpaqueRef:sr-1"), vdi.SR)
 	require.Equal(t, xenapi.VDIRef("OpaqueRef:vdi-source"), vdi.SnapshotOf)
 }
+
+func TestVDIGetVBDs(t *testing.T) {
+	rpc := &fakeRPC{result: `["OpaqueRef:vbd-1", "OpaqueRef:vbd-2"]`}
+
+	vbds, err := xenapi.New(rpc).VDI.VBDs(context.Background(), "OpaqueRef:vdi-1")
+	require.NoError(t, err)
+
+	require.Equal(t, []xenapi.VBDRef{"OpaqueRef:vbd-1", "OpaqueRef:vbd-2"}, vbds)
+	require.Equal(t, "VDI.get_VBDs", rpc.method)
+	require.Equal(t, []any{xenapi.VDIRef("OpaqueRef:vdi-1")}, rpc.params)
+}

@@ -43,7 +43,16 @@ func (s VDIService) Create(ctx context.Context, vdi NewVDI) (VDIRef, error) {
 	return ref, err
 }
 
-// Destroy removes the VDI and its data.
+// VBDs returns the slots the disk is plugged into. They are not part of
+// VDIRecord, which goes into backups.
+func (s VDIService) VBDs(ctx context.Context, vdi VDIRef) ([]VBDRef, error) {
+	var refs []VBDRef
+	err := s.rpc.Call(ctx, "VDI.get_VBDs", &refs, vdi)
+	return refs, err
+}
+
+// Destroy removes the VDI and its data. XAPI unplugs it from every VM that is
+// not running, without an error.
 func (s VDIService) Destroy(ctx context.Context, vdi VDIRef) error {
 	return s.rpc.Call(ctx, "VDI.destroy", nil, vdi)
 }

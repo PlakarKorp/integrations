@@ -190,3 +190,24 @@ func TestVMDestroy(t *testing.T) {
 	require.Equal(t, "VM.destroy", rpc.method)
 	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:snap-1")}, rpc.params)
 }
+
+func TestVMMaps(t *testing.T) {
+	ctx := context.Background()
+	rpc := &fakeRPC{result: `""`}
+	vms := xenapi.New(rpc).VM
+	vm := xenapi.VMRef("OpaqueRef:vm-1")
+
+	for method, tc := range map[string]struct {
+		call   func() error
+		params []any
+	}{
+		"VM.add_to_other_config":            {func() error { return vms.AddToOtherConfig(ctx, vm, "key", "value") }, []any{vm, "key", "value"}},
+		"VM.remove_from_other_config":       {func() error { return vms.RemoveFromOtherConfig(ctx, vm, "key") }, []any{vm, "key"}},
+		"VM.add_to_blocked_operations":      {func() error { return vms.BlockOperation(ctx, vm, "start", "busy") }, []any{vm, "start", "busy"}},
+		"VM.remove_from_blocked_operations": {func() error { return vms.UnblockOperation(ctx, vm, "start") }, []any{vm, "start"}},
+	} {
+		require.NoError(t, tc.call())
+		require.Equal(t, method, rpc.method)
+		require.Equal(t, tc.params, rpc.params)
+	}
+}

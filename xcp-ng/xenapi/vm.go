@@ -38,6 +38,8 @@ type VMRecord struct {
 	AllowedOperations []string          `json:"allowed_operations"`
 	Tags              []string          `json:"tags"`
 	OtherConfig       map[string]string `json:"other_config"`
+	// BlockedOperations holds the reason XAPI gives for refusing each.
+	BlockedOperations map[string]string `json:"blocked_operations"`
 
 	VBDs         []VBDRef        `json:"VBDs"`
 	VIFs         []VIFRef        `json:"VIFs"`
@@ -111,4 +113,27 @@ func (s VMService) Start(ctx context.Context, vm VMRef) error {
 // separately.
 func (s VMService) Destroy(ctx context.Context, vm VMRef) error {
 	return s.rpc.Call(ctx, "VM.destroy", nil, vm)
+}
+
+// AddToOtherConfig sets a key of the VM's other_config. It fails with
+// MAP_DUPLICATE_KEY if the key is there already.
+func (s VMService) AddToOtherConfig(ctx context.Context, vm VMRef, key, value string) error {
+	return s.rpc.Call(ctx, "VM.add_to_other_config", nil, vm, key, value)
+}
+
+// RemoveFromOtherConfig removes a key of the VM's other_config, if it is
+// there.
+func (s VMService) RemoveFromOtherConfig(ctx context.Context, vm VMRef, key string) error {
+	return s.rpc.Call(ctx, "VM.remove_from_other_config", nil, vm, key)
+}
+
+// BlockOperation makes XAPI refuse an operation on the VM, such as "start",
+// even a forced one. It fails with MAP_DUPLICATE_KEY if it is blocked already.
+func (s VMService) BlockOperation(ctx context.Context, vm VMRef, operation, reason string) error {
+	return s.rpc.Call(ctx, "VM.add_to_blocked_operations", nil, vm, operation, reason)
+}
+
+// UnblockOperation undoes BlockOperation.
+func (s VMService) UnblockOperation(ctx context.Context, vm VMRef, operation string) error {
+	return s.rpc.Call(ctx, "VM.remove_from_blocked_operations", nil, vm, operation)
 }

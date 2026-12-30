@@ -19,6 +19,10 @@ func (s VBDService) Create(ctx context.Context, vbd VBDRecord) (VBDRef, error) {
 	if otherConfig == nil {
 		otherConfig = map[string]string{}
 	}
+	qosParams := vbd.QoSAlgorithmParams
+	if qosParams == nil {
+		qosParams = map[string]string{}
+	}
 	var ref VBDRef
 	err := s.rpc.Call(ctx, "VBD.create", &ref, map[string]any{
 		"VM":                   vbd.VM,
@@ -30,10 +34,16 @@ func (s VBDService) Create(ctx context.Context, vbd VBDRecord) (VBDRef, error) {
 		"unpluggable":          vbd.Unpluggable,
 		"empty":                vbd.VDI.IsNull(),
 		"other_config":         otherConfig,
-		"qos_algorithm_type":   "",
-		"qos_algorithm_params": map[string]string{},
+		"qos_algorithm_type":   vbd.QoSAlgorithmType,
+		"qos_algorithm_params": qosParams,
 	})
 	return ref, err
+}
+
+// Destroy unplugs the disk from its VM, which must not be running. The VDI
+// stays.
+func (s VBDService) Destroy(ctx context.Context, vbd VBDRef) error {
+	return s.rpc.Call(ctx, "VBD.destroy", nil, vbd)
 }
 
 // VBDRecord holds the VBD.get_record fields we use.
@@ -49,4 +59,8 @@ type VBDRecord struct {
 	Mode        string            `json:"mode"`
 	Unpluggable bool              `json:"unpluggable"`
 	OtherConfig map[string]string `json:"other_config"`
+
+	// The QoS fields hold the I/O priority of the disk.
+	QoSAlgorithmType   string            `json:"qos_algorithm_type"`
+	QoSAlgorithmParams map[string]string `json:"qos_algorithm_params"`
 }

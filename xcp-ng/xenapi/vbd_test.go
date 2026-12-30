@@ -20,6 +20,8 @@ func TestVBDGetRecord(t *testing.T) {
   "mode": "RW",
   "unpluggable": true,
   "other_config": {"owner": "true"},
+  "qos_algorithm_type": "ionice",
+  "qos_algorithm_params": {"class": "5"},
   "unknown_field": "ignored"
 }`}
 
@@ -37,6 +39,8 @@ func TestVBDGetRecord(t *testing.T) {
 	require.Equal(t, "RW", vbd.Mode)
 	require.True(t, vbd.Unpluggable)
 	require.Equal(t, map[string]string{"owner": "true"}, vbd.OtherConfig)
+	require.Equal(t, "ionice", vbd.QoSAlgorithmType)
+	require.Equal(t, map[string]string{"class": "5"}, vbd.QoSAlgorithmParams)
 }
 
 func TestVBDCreate(t *testing.T) {
@@ -66,4 +70,26 @@ func TestVBDCreate(t *testing.T) {
   "qos_algorithm_type": "",
   "qos_algorithm_params": {}
 }`, string(got))
+}
+
+func TestVBDCreateKeepsTheIOPriority(t *testing.T) {
+	rpc := &fakeRPC{result: `"OpaqueRef:vbd-1"`}
+
+	_, err := xenapi.New(rpc).VBD.Create(context.Background(), xenapi.VBDRecord{
+		QoSAlgorithmType: "ionice", QoSAlgorithmParams: map[string]string{"class": "5"},
+	})
+	require.NoError(t, err)
+
+	record := rpc.params[0].(map[string]any)
+	require.Equal(t, "ionice", record["qos_algorithm_type"])
+	require.Equal(t, map[string]string{"class": "5"}, record["qos_algorithm_params"])
+}
+
+func TestVBDDestroy(t *testing.T) {
+	rpc := &fakeRPC{result: `""`}
+
+	require.NoError(t, xenapi.New(rpc).VBD.Destroy(context.Background(), "OpaqueRef:vbd-1"))
+
+	require.Equal(t, "VBD.destroy", rpc.method)
+	require.Equal(t, []any{xenapi.VBDRef("OpaqueRef:vbd-1")}, rpc.params)
 }
