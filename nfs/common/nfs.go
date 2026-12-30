@@ -184,6 +184,15 @@ func (c *Config) Origin() string {
 	return c.Host
 }
 
+// reconnect is how many times a call is sent again after the server closes
+// the connection.
+const reconnect = 3
+
+// readSize is the largest READ sent: one page below the 1 MiB most servers
+// offer. Linux 6.6 closes the connection on a READ that spans 257 pages and
+// whose length is not a multiple of 4.
+const readSize = 1<<20 - 4096
+
 // Connect mounts the export. The caller owns the returned file system and
 // must Close it.
 func Connect(ctx context.Context, cfg *Config) (*nfs3.FS, error) {
@@ -193,6 +202,8 @@ func Connect(ctx context.Context, cfg *Config) (*nfs3.FS, error) {
 		// Servers exporting with "secure" only accept a reserved source
 		// port, which takes root to bind.
 		ReservedPort: os.Geteuid() == 0,
+		Reconnect:    reconnect,
+		ReadSize:     readSize,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("nfs %s: %w", cfg.Host, err)
