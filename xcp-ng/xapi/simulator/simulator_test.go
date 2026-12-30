@@ -441,7 +441,8 @@ func TestImportRawVDI(t *testing.T) {
 			assert.Equal(t, tc.errorInfo, sim.Record(task)["error_info"])
 			assert.Equal(t, tc.contents, string(sim.Contents(ref)))
 			result[string](t, sim, "task.destroy", session, task)
-			assert.False(t, sim.Exists(task))
+			// XAPI ignores the call for a pending task.
+			require.Equal(t, tc.task == "pending", sim.Exists(task))
 		})
 	}
 }

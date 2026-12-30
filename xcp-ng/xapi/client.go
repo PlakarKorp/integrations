@@ -168,6 +168,16 @@ func (c *Client) TransferURL(path string, query url.Values) (*url.URL, error) {
 	return u, nil
 }
 
+// HostTransferURL is TransferURL on another host of the pool, which accepts
+// the same session.
+func (c *Client) HostTransferURL(host, path string, query url.Values) (*url.URL, error) {
+	u, err := c.TransferURL(path, query)
+	if err != nil {
+		return nil, err
+	}
+	return withHost(u, host), nil
+}
+
 // Transport returns the client's HTTP transport, so transfers share its TLS
 // settings.
 func (c *Client) Transport() http.RoundTripper {

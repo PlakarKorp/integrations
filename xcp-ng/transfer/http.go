@@ -9,28 +9,43 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 )
 
 // Endpoint is the part of *xapi.Client the HTTP transfer uses.
 type Endpoint interface {
+	xenapi.RPC
 	TransferURL(path string, query url.Values) (*url.URL, error)
+	HostTransferURL(host, path string, query url.Values) (*url.URL, error)
 	Transport() http.RoundTripper
 }
 
 // HTTP transfers disks through the XAPI HTTP handlers.
 type HTTP struct {
 	ep     Endpoint
+	api    *xenapi.Client
 	client *http.Client
+	// upload does not follow redirects: a PUT would be sent on as a GET.
+	upload *http.Client
 }
 
 func NewHTTP(ep Endpoint) *HTTP {
 	// No Timeout: it covers reading the body too, and would cut off any
 	// disk that takes longer to download. The request context bounds it.
-	return &HTTP{ep: ep, client: &http.Client{Transport: ep.Transport()}}
+	return &HTTP{
+		ep:     ep,
+		api:    xenapi.New(ep),
+		client: &http.Client{Transport: ep.Transport()},
+		upload: &http.Client{
+			Transport:     ep.Transport(),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
 
-// ErrSizeMismatch is returned when an export is not the size of the disk.
-var ErrSizeMismatch = errors.New("export size does not match the disk size")
+// ErrSizeMismatch is returned when a transfer is not the size of the disk.
+var ErrSizeMismatch = errors.New("transfer size does not match the disk size")
 
 // ExportRawVDI streams the raw contents of the VDI. The reader returns
 // ErrSizeMismatch unless it delivers exactly size bytes, so an export cut
@@ -69,11 +84,23 @@ func (h *HTTP) get(ctx context.Context, path string, query url.Values) (io.ReadC
 		return nil, redact(err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		_ = resp.Body.Close()
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		defer func() { _ = resp.Body.Close() }()
+		return nil, statusError(resp)
 	}
 	return resp.Body, nil
+}
+
+// httpError is an answer other than 200: XAPI is done with the request.
+type httpError struct {
+	status  int
+	message string
+}
+
+func (e *httpError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.status, e.message) }
+
+func statusError(resp *http.Response) error {
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	return &httpError{status: resp.StatusCode, message: strings.TrimSpace(string(msg))}
 }
 
 // redact drops the URL, which carries the session ref, from a request
