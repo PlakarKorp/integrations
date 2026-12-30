@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -443,6 +445,61 @@ func TestImportRawVDI(t *testing.T) {
 			result[string](t, sim, "task.destroy", session, task)
 			// XAPI ignores the call for a pending task.
 			require.Equal(t, tc.task == "pending", sim.Exists(task))
+		})
+	}
+}
+
+func TestImportRawVDIInChunks(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+	chunk := func(offset uint64, data string) string {
+		header := binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint64(nil, offset), uint32(len(data)))
+		return string(header) + data
+	}
+	a, b, end := strings.Repeat("a", 512), strings.Repeat("b", 512), chunk(0, "")
+	hole := strings.Repeat("\x00", 512)
+
+	// What XCP-ng 8.3 answered to the same requests.
+	for name, tc := range map[string]struct {
+		body     string
+		contents string // empty if the import fails
+		used     int
+	}{
+		"hole":              {body: chunk(0, a) + chunk(1024, b) + end, contents: a + hole + b, used: 1024},
+		"out of order":      {body: chunk(512, b) + chunk(0, a) + end, contents: a + b, used: 1024},
+		"after the end":     {body: chunk(0, a) + end + "more", contents: a, used: 512},
+		"no end":            {body: chunk(0, a)},
+		"cut in a chunk":    {body: chunk(0, a)[:100]},
+		"cut in a header":   {body: chunk(0, a) + end[:6]},
+		"past the disk":     {body: chunk(1536, a) + end},
+		"across the end":    {body: chunk(1024, a+b) + end},
+		"unaligned offset":  {body: chunk(100, a) + end},
+		"unaligned length":  {body: chunk(0, a[:100]) + end},
+		"nothing but zeros": {body: end},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := result[string](t, sim, "VDI.create", session, map[string]any{"SR": sim.LocalSR.Ref, "virtual_size": 1536})
+			task := result[string](t, sim, "task.create", session, "import", "")
+			u, err := url.Parse(sim.URL)
+			require.NoError(t, err)
+			conn, err := net.Dial("tcp", u.Host)
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			q := url.Values{"session_id": {session}, "vdi": {ref}, "format": {"raw"}, "chunked": {"true"}, "task_id": {task}}
+
+			_, err = fmt.Fprintf(conn, "PUT /import_raw_vdi?%s HTTP/1.1\r\nHost: %s\r\n\r\n%s", q.Encode(), u.Host, tc.body)
+			require.NoError(t, err)
+			require.NoError(t, conn.(*net.TCPConn).CloseWrite())
+			answer, _ := io.ReadAll(conn) // may be reset, with some of the body unread
+
+			require.Contains(t, string(answer), "200 OK")
+			if tc.contents == "" && name != "nothing but zeros" {
+				assert.Equal(t, []any{"VDI_IO_ERROR", "Device I/O errors"}, sim.Record(task)["error_info"])
+				return
+			}
+			assert.Equal(t, "success", sim.Record(task)["status"])
+			assert.Equal(t, tc.contents, string(sim.Contents(ref)))
+			assert.EqualValues(t, tc.used, sim.Record(ref)["physical_utilisation"])
 		})
 	}
 }
