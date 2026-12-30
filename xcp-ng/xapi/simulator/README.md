@@ -1,7 +1,7 @@
 # XAPI simulator
 
 An in-memory XCP-ng pool master for tests. It speaks XAPI JSON-RPC and the
-`export_raw_vdi` and `export_metadata` handlers, keeps the pool's objects in
+`export_raw_vdi`, `export_metadata` and `import_raw_vdi` handlers, keeps the pool's objects in
 memory and applies XAPI's semantics to them. A test describes the starting
 pool, runs the code, and asserts on the state left behind. Faults are
 injected on top of the real behaviour, not instead of it.
@@ -26,7 +26,8 @@ assert.ElementsMatch(t, vm.VDIRefs(), sim.Refs("VDI")) // snapshot disk gone, ow
 
 `New` starts with a local `ext` SR, an ISO SR and an untagged network,
 `sim.Network`, with a PIF. `AddNetwork` adds others, VLAN-tagged or internal
-(no PIF). `AddVM` fills every field from the defaults in `defaults.go`, then
+(no PIF). There is one host, `sim.Master`, until `AddHost`
+adds another; `SR.Hosts` says which ones an SR is plugged into. `AddVM` fills every field from the defaults in `defaults.go`, then
 applies `VM.Record` (raw fields: `is_a_template`, `power_state`,
 `allowed_operations`, `platform`, ...). `Disk.Record`, `Disk.VBDRecord` and
 `VIF.Record` do the same for the VDI, VBD and VIF. A VIF without a MAC gets a
@@ -61,6 +62,7 @@ intercepted too, to stub it until it lands.
 
 - `Calls()`, `CallsTo(method)`: the call log, params without the session
   ref. Keep these for where order is the behaviour.
+- `Contents(ref)`: what was written to a VDI.
 - `Record(ref)`, `Exists(ref)`, `Refs(class)`, `SnapshotsOf(ref)`: state.
 - `Sessions()`: open sessions.
 
@@ -77,11 +79,14 @@ intercepted too, to stub it until it lands.
 | param not a string | `INTERNAL_ERROR` |
 | ref of another class, or gone | `HANDLE_INVALID [class, ref]` |
 | `get_by_uuid` miss | `UUID_INVALID [class, uuid]` |
-| `<class>.get_record`, `get_by_uuid`, `get_all`, `get_all_records`, `get_<field>` | VM, VBD, VDI, SR, VIF, network, PIF |
+| `<class>.get_record`, `get_by_uuid`, `get_all`, `get_all_records`, `get_<field>` | VM, VBD, VDI, SR, VIF, network, PIF, pool, host, PBD, task |
 | `VM.snapshot` | halted copy with `is_a_snapshot`, `is_a_template`, `snapshot_of`, `snapshot_time`, `snapshot_info`. Drives keep their `device`. Disks get a new VDI with `snapshot_of` set, sharing contents; CDs keep their ISO; empty drives stay empty. VIFs are copied with their MAC and network. `OPERATION_NOT_ALLOWED` without `snapshot` in `allowed_operations` |
 | `VM.destroy` | removes the VM, its VBDs and VIFs, leaves VDIs. `VM_BAD_POWER_STATE` unless halted or suspended |
+| `VDI.create` | an empty disk of `virtual_size`, not rounded up as an SR may do. `HANDLE_INVALID` on an unknown SR |
 | `VDI.destroy` | removes the VDI and its VBDs. `VDI_IN_USE` if one is attached |
 | `GET /export_raw_vdi` | `vdi` by uuid or ref, `format=raw`; contents then zeros up to `virtual_size`, without `Content-Length`. 401 bad session, 404 other format, 500 unknown VDI |
+| `task.create`, `task.destroy` | a pending task for a transfer to finish |
+| `PUT /import_raw_vdi` | writes the body to `vdi`. Answers 200 before reading it; the outcome is in the task named by `task_id`. A body smaller than the disk succeeds, a larger one fails with `VDI_IO_ERROR`. 302 to a host with the SR if this one has none, 401 bad session, 404 chunked, 500 unknown VDI. As seen on XCP-ng 8.3, except the redirect, which is from the XAPI source |
 | `GET /export_metadata` | `uuid` of a VM; a tar holding `ova.xml` (XML-RPC) with the VM, its snapshots unless `export_snapshots=false`, their VBDs, VDIs and SRs. Objects keep their refs as ids, VIFs are left out. 401 bad session, 500 unknown VM. Not captured from a real pool yet |
 
 Only what our code calls is implemented. New methods land with the feature
@@ -120,4 +125,4 @@ of it is cut short (`VDI.destroy` answers `VDI_IN_USE` meanwhile).
 
 - `Async.*` and tasks, with a way to hold a task pending, when `xenapi` moves
   long calls to `Async`.
-- Restore: `VDI.create`, `VBD.create`, `import_raw_vdi`, VM setters, VIFs.
+- Restore: `VM.create`, `VBD.create`, `VIF.create`, VM setters.

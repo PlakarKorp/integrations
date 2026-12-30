@@ -71,7 +71,10 @@ var methods = map[string]method{
 	"session.logout":              {arity: 0, fn: (*Simulator).logout},
 	"VM.snapshot":                 {arity: 2, fn: (*Simulator).vmSnapshot},
 	"VM.destroy":                  {arity: 1, fn: (*Simulator).vmDestroy},
+	"VDI.create":                  {arity: 1, fn: (*Simulator).vdiCreate},
 	"VDI.destroy":                 {arity: 1, fn: (*Simulator).vdiDestroy},
+	"task.create":                 {arity: 2, fn: (*Simulator).taskCreate},
+	"task.destroy":                {arity: 1, fn: (*Simulator).taskDestroy},
 }
 
 // lookup finds the method by name, the generic accessors of every class

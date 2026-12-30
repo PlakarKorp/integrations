@@ -12,11 +12,20 @@ type Object struct {
 	UUID string
 }
 
+// Host describes a host for AddHost.
+type Host struct {
+	// Address is "localhost" when empty. The simulator answers there too,
+	// and tells its hosts apart by the address a request was sent to.
+	Address string
+}
+
 // SR describes a storage repository for AddSR.
 type SR struct {
 	NameLabel   string
 	Type        string // ext, lvm, nfs, iso, ...
 	ContentType string // "user" when empty
+	// Hosts can use the SR; the pool master when nil.
+	Hosts []Object
 	// Record overrides raw SR fields.
 	Record map[string]any
 }
@@ -112,7 +121,18 @@ func (v VMObjects) VDIRefs() []string {
 	return out
 }
 
-// AddSR adds a storage repository.
+// AddHost adds a host to the pool.
+func (s *Simulator) AddHost(h Host) Object {
+	s.t.Helper()
+	if h.Address == "" {
+		h.Address = "localhost"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.objectOf(s.build("host", map[string]any{"address": h.Address}, nil))
+}
+
+// AddSR adds a storage repository, plugged into its hosts.
 func (s *Simulator) AddSR(sr SR) Object {
 	s.t.Helper()
 	fields := map[string]any{}
@@ -128,6 +148,15 @@ func (s *Simulator) AddSR(sr SR) Object {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ref := s.build("SR", fields, sr.Record)
+	hosts := sr.Hosts
+	if hosts == nil {
+		hosts = []Object{s.Master}
+	}
+	for _, host := range hosts {
+		pbd := s.build("PBD", map[string]any{"host": host.Ref, "SR": ref}, nil)
+		s.objects[ref].appendRef("PBDs", pbd)
+		s.objects[host.Ref].appendRef("PBDs", pbd)
+	}
 	return s.objectOf(ref)
 }
 

@@ -3,12 +3,14 @@ package simulator_test
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
@@ -222,6 +224,26 @@ func TestVMDestroyRefusesRunningVM(t *testing.T) {
 	assert.True(t, sim.Exists(vm.Ref))
 }
 
+func TestAddHostAndSR(t *testing.T) {
+	sim := simulator.New(t)
+	other := sim.AddHost(simulator.Host{})
+	sr := sim.AddSR(simulator.SR{Hosts: []simulator.Object{other}})
+	session := login(t, sim)
+
+	pools := result[[]string](t, sim, "pool.get_all", session)
+	require.Len(t, pools, 1)
+	assert.Equal(t, sim.Master.Ref, record(t, sim, session, "pool", pools[0])["master"])
+	assert.Equal(t, "localhost", record(t, sim, session, "host", other.Ref)["address"])
+	for srRef, host := range map[string]string{sim.LocalSR.Ref: sim.Master.Ref, sr.Ref: other.Ref} {
+		pbds := result[[]string](t, sim, "SR.get_PBDs", session, srRef)
+		require.Len(t, pbds, 1)
+		pbd := record(t, sim, session, "PBD", pbds[0])
+		assert.Equal(t, host, pbd["host"])
+		assert.Equal(t, srRef, pbd["SR"])
+		assert.Equal(t, true, pbd["currently_attached"])
+	}
+}
+
 func TestAddNetwork(t *testing.T) {
 	sim := simulator.New(t)
 	vlan := sim.AddNetwork(simulator.Network{NameLabel: "prod", VLAN: 20, Record: map[string]any{"MTU": 9000}})
@@ -362,6 +384,115 @@ func TestExportRawVDI(t *testing.T) {
 		})
 	}
 	assert.Contains(t, sim.CallsTo("export_raw_vdi"), []any{disk.UUID})
+}
+
+func TestVDICreate(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+
+	ref := result[string](t, sim, "VDI.create", session, map[string]any{"name_label": "root", "SR": sim.LocalSR.Ref, "virtual_size": 8})
+
+	vdi := record(t, sim, session, "VDI", ref)
+	assert.Equal(t, "root", vdi["name_label"])
+	assert.EqualValues(t, 8, vdi["virtual_size"])
+	assert.Equal(t, vdi["uuid"], vdi["location"])
+	assert.Equal(t, []any{ref}, sim.Record(sim.LocalSR.Ref)["VDIs"])
+
+	_, failure := call(t, sim, "VDI.create", session, map[string]any{"SR": "OpaqueRef:nope"})
+	assert.Equal(t, []string{"HANDLE_INVALID", "SR", "OpaqueRef:nope"}, failure)
+}
+
+func TestImportRawVDI(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+
+	// What XCP-ng 8.3 answered to the same requests.
+	for name, tc := range map[string]struct {
+		session, vdi string // the disk's when empty
+		body         io.Reader
+		length       int64 // -1 for a chunked body
+		status       int
+		task         string
+		errorInfo    []any
+		contents     string
+	}{
+		"full":              {body: strings.NewReader("disk"), length: 4, status: http.StatusOK, task: "success", errorInfo: []any{}, contents: "disk"},
+		"smaller than disk": {body: strings.NewReader("di"), length: 2, status: http.StatusOK, task: "success", errorInfo: []any{}, contents: "di"},
+		"larger than disk":  {body: strings.NewReader("disk+"), length: 5, status: http.StatusOK, task: "failure", errorInfo: []any{"VDI_IO_ERROR", "Device I/O errors"}},
+		"chunked":           {body: strings.NewReader("disk"), length: -1, status: http.StatusNotFound, task: "failure", errorInfo: []any{"INTERNAL_ERROR", "Cannot handle encoding: chunked"}},
+		"unknown vdi":       {vdi: "nope", body: strings.NewReader("disk"), length: 4, status: http.StatusInternalServerError, task: "failure", errorInfo: []any{"RBAC_PERMISSION_DENIED", "http/put_import_raw_vdi", "HANDLE_INVALID VDI nope"}},
+		"bad session":       {session: "OpaqueRef:nope", body: strings.NewReader("disk"), length: 4, status: http.StatusUnauthorized, task: "pending", errorInfo: []any{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := result[string](t, sim, "VDI.create", session, map[string]any{"SR": sim.LocalSR.Ref, "virtual_size": 4})
+			task := result[string](t, sim, "task.create", session, "import", "")
+			q := url.Values{"session_id": {cmp.Or(tc.session, session)}, "vdi": {cmp.Or(tc.vdi, ref)}, "format": {"raw"}, "task_id": {task}}
+			req, err := http.NewRequest(http.MethodPut, sim.URL+"/import_raw_vdi?"+q.Encode(), tc.body)
+			require.NoError(t, err)
+			req.ContentLength = tc.length
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+
+			assert.Equal(t, tc.status, resp.StatusCode)
+			assert.Equal(t, tc.task, sim.Record(task)["status"])
+			assert.Equal(t, tc.errorInfo, sim.Record(task)["error_info"])
+			assert.Equal(t, tc.contents, string(sim.Contents(ref)))
+			result[string](t, sim, "task.destroy", session, task)
+			assert.False(t, sim.Exists(task))
+		})
+	}
+}
+
+func TestImportRawVDIAnswersBeforeTheBody(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+	ref := result[string](t, sim, "VDI.create", session, map[string]any{"SR": sim.LocalSR.Ref, "virtual_size": 4})
+	task := result[string](t, sim, "task.create", session, "import", "")
+	body, disk := io.Pipe()
+	q := url.Values{"session_id": {session}, "vdi": {ref}, "task_id": {task}}
+	req, err := http.NewRequest(http.MethodPut, sim.URL+"/import_raw_vdi?"+q.Encode(), body)
+	require.NoError(t, err)
+	req.ContentLength = 4
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "pending", sim.Record(task)["status"])
+
+	_, err = io.WriteString(disk, "disk")
+	require.NoError(t, err)
+	require.NoError(t, disk.Close())
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "success", sim.Record(task)["status"])
+}
+
+func TestImportRawVDIRedirectsToAHostWithTheSR(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+	sr := sim.AddSR(simulator.SR{Hosts: []simulator.Object{sim.AddHost(simulator.Host{})}})
+	ref := result[string](t, sim, "VDI.create", session, map[string]any{"SR": sr.Ref, "virtual_size": 4})
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	target := sim.URL + "/import_raw_vdi?" + url.Values{"session_id": {session}, "vdi": {ref}}.Encode()
+
+	for _, want := range []int{http.StatusFound, http.StatusOK} {
+		req, err := http.NewRequest(http.MethodPut, target, strings.NewReader("disk"))
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, want, resp.StatusCode)
+		if want == http.StatusFound {
+			target = resp.Header.Get("Location")
+		}
+	}
+
+	assert.Equal(t, "disk", string(sim.Contents(ref)))
 }
 
 // exportMetadata returns the status and, on 200, the ova.xml of the XVA.

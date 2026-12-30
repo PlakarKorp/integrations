@@ -15,8 +15,8 @@ import (
 type object struct {
 	class  string
 	fields map[string]any
-	// contents of a VDI, shared between a disk and its snapshots and never
-	// written to.
+	// contents of a VDI, shared between a disk and its snapshots: replace
+	// it, never write to it.
 	contents []byte
 }
 

@@ -128,6 +128,28 @@ func (s *Simulator) vmDestroy(_ string, params []any) (any, error) {
 	return "", nil
 }
 
+// vdiCreate adds an empty disk from a record without uuid.
+func (s *Simulator) vdiCreate(_ string, params []any) (any, error) {
+	record, ok := params[0].(map[string]any)
+	if !ok {
+		return nil, Error{"INTERNAL_ERROR", "Failure(\"Expected a VDI record\")"}
+	}
+	fields, err := merge(vdiDefaults(), record)
+	if err != nil {
+		return nil, err
+	}
+	srRef, _ := fields["SR"].(string)
+	sr, err := s.get("SR", srRef)
+	if err != nil {
+		return nil, err
+	}
+	fields["uuid"] = newUUID()
+	fields["location"] = fields["uuid"]
+	ref := s.add("VDI", fields)
+	sr.appendRef("VDIs", ref)
+	return ref, nil
+}
+
 // vdiDestroy removes the VDI and the VBDs that point to it, unless one of
 // them has it attached.
 func (s *Simulator) vdiDestroy(_ string, params []any) (any, error) {
@@ -156,6 +178,36 @@ func (s *Simulator) vdiDestroy(_ string, params []any) (any, error) {
 	}
 	if sr, ok := s.objects[vdi.str("SR")]; ok {
 		sr.removeRef("VDIs", ref)
+	}
+	s.remove(ref)
+	return "", nil
+}
+
+func (s *Simulator) taskCreate(_ string, params []any) (any, error) {
+	label, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	description, err := stringParam(params, 1)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := merge(taskDefaults(), map[string]any{
+		"name_label": label, "name_description": description, "created": xapiTime(time.Now()),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.add("task", fields), nil
+}
+
+func (s *Simulator) taskDestroy(_ string, params []any) (any, error) {
+	ref, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.get("task", ref); err != nil {
+		return nil, err
 	}
 	s.remove(ref)
 	return "", nil
