@@ -42,6 +42,9 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 	if err != nil {
 		return nil, err
 	}
+	if err := validateRestoreParams(vmUUID, config); err != nil {
+		return nil, err
+	}
 	spawnOpts, err := ParseSpawnOptions(config)
 	if err != nil {
 		return nil, err
@@ -49,12 +52,6 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 	deleteOrphans, err := boolParam(config, orphansParam)
 	if err != nil {
 		return nil, err
-	}
-	if vmUUID != "" && !spawnOpts.isDefault() {
-		return nil, fmt.Errorf("sr_uuid, vm_name, start_vm and the network options are for a new vm, they cannot be used with %s://<vm-uuid>", protocolName)
-	}
-	if vmUUID == "" && deleteOrphans {
-		return nil, fmt.Errorf("%s is meaningless for a new vm", orphansParam)
 	}
 	cfg, err := ParseConfig(config)
 	if err != nil {

@@ -39,17 +39,44 @@ func TestNewExporterRejectsBadConfig(t *testing.T) {
 		"bad credentials": func(p map[string]string) { p["xapi_password"] = "wrong" },
 		"bad location":    func(p map[string]string) { p["location"] = "xcp-ng-instance://not-a-uuid" },
 		"no url":          func(p map[string]string) { delete(p, "xapi_url") },
-
-		"spawn option for an existing vm": func(p map[string]string) { p["start_vm"] = "true" },
-		"orphans of a new vm": func(p map[string]string) {
-			p["location"], p["delete_orphan_disks"] = "xcp-ng-instance://spawn", "true"
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := params(sim, vmUUID, simulator.Password)
 			mutate(p)
 			_, err := instance.NewExporter(context.Background(), &integration.Options{}, "xcp-ng-instance", p)
 			assert.Error(t, err)
+		})
+	}
+}
+
+func TestNewExporterRefusesParamsItWouldIgnore(t *testing.T) {
+	const spawn, uuid = "xcp-ng-instance://spawn", "11111111-2222-3333-4444-555555555555"
+	const inPlace = "xcp-ng-instance://" + vmUUID
+	for _, tc := range []struct{ location, name, value, dflt string }{
+		{inPlace, "sr_uuid", uuid, ""},
+		{inPlace, "vm_name", "copy", ""},
+		{inPlace, "start_vm", "true", "false"},
+		{inPlace, "network_adapter_restore_mode", "remove", "preserve"},
+		{inPlace, "restore_mac_address", "false", "true"},
+		{inPlace, "network_mapping", "lan=" + uuid, ""},
+		{inPlace, "network_recovery_uuid", uuid, ""},
+		{spawn, "delete_orphan_disks", "true", "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			sim := simulator.New(t)
+			p := params(sim, vmUUID, simulator.Password)
+			p["location"] = tc.location
+
+			p[tc.name] = tc.value
+			_, err := instance.NewExporter(ctx, &integration.Options{}, "xcp-ng-instance", p)
+			require.ErrorContains(t, err, tc.name)
+			assert.Empty(t, called(sim))
+
+			p[tc.name] = tc.dflt
+			exp, err := instance.NewExporter(ctx, &integration.Options{}, "xcp-ng-instance", p)
+			require.NoError(t, err)
+			require.NoError(t, exp.Close(ctx))
 		})
 	}
 }
