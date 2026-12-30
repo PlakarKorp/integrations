@@ -72,6 +72,7 @@ their `other_config`. Remove them by hand.
 | `vm_name` | Name of the new VM; the original's name if not set |
 | `start_vm` | Start the VM once it is restored (default `false`). Refused if a running VM of the pool has one of its MACs on the same network |
 | `network_adapter_restore_mode` | `preserve` (default) recreates the NICs, and fails if a network is not on the pool, by UUID or by a name only one network has. `disconnected` does the same, but blocks all their traffic, until the locking mode of each NIC is set back to `network_default`. `remove` restores the VM without NICs |
+| `network_mapping` | Networks to use instead of the original ones: `<original>=<uuid>`, separated by commas. The original is a UUID or a name, the replacement the UUID of a network of the pool. Entries for networks the VM is not on are ignored, so one mapping can serve every VM |
 | `restore_mac_address` | Keep the MACs of the original (default `true`). With `false`, XCP-ng generates new ones: the guest may then see new NICs, and lose settings, DHCP leases or licences tied to the MAC |
 | `tls_insecure_no_verify` | Disable TLS certificate verification (default `false`); for testing only |
 | `insecure` | Allow an `http://` `xapi_url`, which sends the password in cleartext (default `false`); for testing only |

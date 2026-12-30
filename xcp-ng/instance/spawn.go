@@ -185,7 +185,7 @@ func (s *spawn) findNetworks(ctx context.Context) error {
 		s.networks = append(s.networks, network)
 	}
 	if len(problems) > 0 {
-		problems = append(problems, fmt.Errorf("set %s=%s to restore without nics", nicModeParam, NICModeRemove))
+		problems = append(problems, fmt.Errorf("choose other networks with %s, or set %s=%s to restore without nics", mappingParam, nicModeParam, NICModeRemove))
 	}
 	return joinLine(problems)
 }
@@ -210,7 +210,7 @@ func (s *spawn) checkMACs(ctx context.Context) error {
 		}
 		for _, vif := range vifs {
 			if vif.CurrentlyAttached && vif.Network == network && strings.EqualFold(vif.MAC, mac) {
-				problems = append(problems, fmt.Errorf("mac %s is in use by a running vm on network %q", mac, s.nics[i].Network.NameLabel))
+				problems = append(problems, fmt.Errorf("nic %s: mac %s is in use by a running vm on its network", s.nics[i].VIF.Device, mac))
 				break
 			}
 		}
@@ -233,9 +233,17 @@ func joinLine(errs []error) error {
 	return err
 }
 
-// findNetwork returns the network itself on the pool it is from, else the
-// only one of the same name.
+// findNetwork returns the network the user chose, else the network itself on
+// the pool it is from, else the only one of the same name.
 func (s *spawn) findNetwork(ctx context.Context, network xenapi.NetworkRecord) (xenapi.NetworkRef, error) {
+	if uuid := cmp.Or(s.opts.NetworkMapping[network.UUID], s.opts.NetworkMapping[network.NameLabel]); uuid != "" {
+		ref, err := s.api.Network.GetByUUID(ctx, uuid)
+		if err != nil {
+			return "", fmt.Errorf("find network %s, to use for %q: %w", uuid, network.NameLabel, err)
+		}
+		log.Printf("xcp-ng: using network %s for %q", uuid, network.NameLabel)
+		return ref, nil
+	}
 	ref, err := s.api.Network.GetByUUID(ctx, network.UUID)
 	if err == nil {
 		return ref, nil

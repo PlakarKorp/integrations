@@ -15,6 +15,11 @@
       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
       "description": "SR for the disks of a new VM; the pool's default SR if not set"
     },
+    "network_mapping": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Networks to use instead of the original ones, as <original uuid or name>=<uuid on the pool>, separated by commas"
+    },
     "restore_mac_address": {
       "type": "boolean",
       "default": true,

@@ -174,7 +174,7 @@ func TestSpawnRefusesToStartWithAMACInUse(t *testing.T) {
 
 	err := spawnVM(context.Background(), t, sim, files, map[string]string{"start_vm": "true"})
 
-	require.ErrorContains(t, err, `mac aa:bb:cc:dd:ee:ff is in use by a running vm on network "prod"`)
+	require.ErrorContains(t, err, "nic 0: mac aa:bb:cc:dd:ee:ff is in use by a running vm on its network")
 	require.Empty(t, sim.CallsTo("VDI.create"))
 	require.Equal(t, []string{original.Ref}, sim.Refs("VM"))
 
@@ -276,6 +276,22 @@ func TestSpawnWithDisconnectedNICs(t *testing.T) {
 	assert.Equal(t, "network_default", sim.Record(original.VIFs[0].Ref)["locking_mode"])
 }
 
+func TestSpawnOnAnotherNetwork(t *testing.T) {
+	sim, prod := drPool(t)
+	dr := sim.AddNetwork(simulator.Network{NameLabel: "dr"})
+	files := backup(t, nil)
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, map[string]string{"network_mapping": "prod=" + dr.UUID + ",unused=" + prod.UUID}))
+
+	require.Len(t, sim.Record(dr.Ref)["VIFs"], 1)
+	require.Empty(t, sim.Record(prod.Ref)["VIFs"])
+
+	created := len(sim.CallsTo("VDI.create"))
+	err := spawnVM(context.Background(), t, sim, files, map[string]string{"network_mapping": "prod=" + vmUUID})
+	require.ErrorContains(t, err, vmUUID)
+	require.Len(t, sim.CallsTo("VDI.create"), created)
+}
+
 func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {
 	files := backup(t, nil)
 	sim, _ := drPool(t)
@@ -319,7 +335,7 @@ func TestSpawnChecksFirst(t *testing.T) {
 			setup: func(sim *simulator.Simulator) {
 				sim.Update(sim.Refs("pool")[0], map[string]any{"default_SR": simulator.NullRef})
 			},
-			wantErr: []string{"virtual TPM", `no network "prod"`, "network_adapter_restore_mode=remove", "sr_uuid"},
+			wantErr: []string{"virtual TPM", `no network "prod"`, "network_mapping", "network_adapter_restore_mode=remove", "sr_uuid"},
 		},
 		"ambiguous network": {
 			files: files,

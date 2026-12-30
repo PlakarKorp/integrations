@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
 )
@@ -40,6 +41,7 @@ func ParseRestoreLocation(location string) (string, error) {
 const (
 	nicModeParam = "network_adapter_restore_mode"
 	macParam     = "restore_mac_address"
+	mappingParam = "network_mapping"
 )
 
 // NICMode says what a restore does with the NICs of the VM.
@@ -62,6 +64,9 @@ type SpawnOptions struct {
 	NICMode NICMode
 	// NewMACs gives the NICs new MACs instead of the original ones.
 	NewMACs bool
+	// NetworkMapping is the UUID of the network to use, by the UUID or name
+	// of the original one.
+	NetworkMapping map[string]string
 	// VMName is the name of the new VM, the original's if empty.
 	VMName string
 	// StartVM starts the VM once it is restored.
@@ -78,6 +83,11 @@ func ParseSpawnOptions(params map[string]string) (SpawnOptions, error) {
 	if opts.StartVM, err = boolParam(params, "start_vm"); err != nil {
 		return SpawnOptions{}, err
 	}
+	if value := params[mappingParam]; value != "" {
+		if opts.NetworkMapping, err = parseNetworkMapping(value); err != nil {
+			return SpawnOptions{}, err
+		}
+	}
 	if params[macParam] != "" {
 		restoreMACs, err := boolParam(params, macParam)
 		if err != nil {
@@ -93,6 +103,26 @@ func ParseSpawnOptions(params map[string]string) (SpawnOptions, error) {
 		return SpawnOptions{}, fmt.Errorf("%s must be %s, %s or %s, got %q", nicModeParam, NICModePreserve, NICModeDisconnected, NICModeRemove, opts.NICMode)
 	}
 	return opts, nil
+}
+
+// parseNetworkMapping parses <uuid or name>=<uuid>[,...].
+func parseNetworkMapping(value string) (map[string]string, error) {
+	mapping := map[string]string{}
+	for _, entry := range strings.Split(value, ",") {
+		i := strings.LastIndex(entry, "=") // a name may contain one
+		if i < 0 {
+			return nil, fmt.Errorf("%s: %q is not <network uuid or name>=<network uuid>", mappingParam, entry)
+		}
+		from, to := strings.TrimSpace(entry[:i]), strings.TrimSpace(entry[i+1:])
+		if from == "" || !uuidRe.MatchString(to) {
+			return nil, fmt.Errorf("%s: %q is not <network uuid or name>=<network uuid>", mappingParam, entry)
+		}
+		if _, ok := mapping[from]; ok {
+			return nil, fmt.Errorf("%s: %q is there twice", mappingParam, from)
+		}
+		mapping[from] = to
+	}
+	return mapping, nil
 }
 
 // ParseConfig returns the XAPI connection settings from the importer params.
