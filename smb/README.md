@@ -15,11 +15,11 @@ This integration allows:
 
 * **Backup of files hosted on SMB shares into a Kloset repository:**
   Walk a share (or a subtree of it) and capture files, directories and symlinks
-  with their size and modification time.
+  with their size, modification time and NT ACL.
 
 * **Restoration of snapshots to SMB destinations:**
   Restore previously backed-up snapshots directly onto an SMB share, recreating
-  the directory hierarchy, file contents and symlinks.
+  the directory hierarchy, file contents, symlinks and, on request, NT ACLs.
 
 * **Hosting a Kloset repository on an SMB share:**
   Use a share (or a directory within it) as the storage backend for a Plakar
@@ -43,6 +43,8 @@ The supported configuration options are:
 * `domain`: NTLM domain or workgroup, or Kerberos realm (default: the
   `default_realm` of `krb5.conf`).
 * `auth`: `ntlm` (default) or `kerberos`.
+* `restore_acls` (restore only): restore owners, groups and NT ACLs (default:
+  `false`). See [NT ACLs](#nt-acls).
 
 With `auth=kerberos`:
 
@@ -79,7 +81,30 @@ $ plakar at @nas backup /home/alice
 # back up with Kerberos, from a keytab
 $ plakar backup -o auth=kerberos -o username=backup -o keytab=/etc/backup.keytab \
     smb://nas.example.com/documents
+
+# restore a snapshot with its owners and ACLs
+$ plakar restore -o restore_acls=true -to smb://admin:secret@nas.example.com/restore abc
 ```
+
+---
+
+## NT ACLs
+
+The owner, group and DACL of files and directories are backed up as the
+`system.cifs_ntsd` extended attribute; `-no-xattr` leaves them out. They are
+restored only with `restore_acls=true`:
+
+* Setting owners takes an administrator or a member of Backup Operators. For
+  any other account the DACL is restored alone and an error reported for the
+  entry.
+* SIDs are restored as they are. Those of another domain or of another server's
+  local accounts mean nothing to the destination.
+* The ACL of the restore root itself is left alone.
+* Audit rules (SACL) and the ACLs of symlinks are not backed up.
+* With plakar up to v1.2.0-beta.1, ACLs are only restored from a backup of a
+  whole share, restored in full. Anything involving a subdirectory, on either
+  side, restores the data without ACLs and reports errors: these versions send
+  ACL paths that do not match the restored entries.
 
 ---
 
@@ -91,7 +116,8 @@ $ plakar backup -o auth=kerberos -o username=backup -o keytab=/etc/backup.keytab
   mode synthesized from DOS attributes (directory / read-only), and **uid/gid,
   inode and link count are not available**. On restore, file contents,
   directories and symlinks are recreated and modification time is preserved on a
-  best-effort basis, but Unix permission bits and ownership are not.
+  best-effort basis, but Unix permission bits and ownership are not. NT ACLs
+  are, on request.
 * Device nodes, sockets and FIFOs have no SMB representation and are reported as
   errors on export.
 * If the destination already has a symlink where the restore has a file or

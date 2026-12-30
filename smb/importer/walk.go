@@ -22,6 +22,7 @@ import (
 	"path"
 
 	"github.com/PlakarKorp/integration-sdk"
+	plakarsmb "github.com/PlakarKorp/integrations/smb/common"
 )
 
 // walk traverses the share starting at the walk root, emitting one record per
@@ -32,6 +33,11 @@ func (imp *Importer) walk(ctx context.Context, records chan<- *integration.Recor
 	if err != nil {
 		records <- integration.NewError(imp.rootDir, err)
 		return nil
+	}
+
+	if !imp.noACLs {
+		_, err := imp.conn.SecurityDescriptor(ctx, imp.rootDir)
+		imp.noACLs = plakarsmb.IsUnsupported(err)
 	}
 
 	imp.emit(ctx, records, imp.rootDir, info)
@@ -76,7 +82,8 @@ func (imp *Importer) walkDir(ctx context.Context, records chan<- *integration.Re
 }
 
 // emit converts an os.FileInfo into a integration.Record and pushes it onto the
-// channel, resolving symlink targets as needed.
+// channel, resolving symlink targets as needed. The ACL follows as an extended
+// attribute, except for symlinks.
 func (imp *Importer) emit(ctx context.Context, records chan<- *integration.Record, full string, info os.FileInfo) {
 	fileinfo := integration.FileInfoFromStat(info)
 
@@ -90,5 +97,12 @@ func (imp *Importer) emit(ctx context.Context, records chan<- *integration.Recor
 		}
 	}
 
-	records <- integration.NewRecord(full, target, fileinfo, []string{}, imp.open(ctx, full))
+	attrs := []string{}
+	if !imp.noACLs && target == "" {
+		attrs = append(attrs, plakarsmb.SecurityAttr)
+	}
+	records <- integration.NewRecord(full, target, fileinfo, attrs, imp.open(ctx, full))
+	for _, attr := range attrs {
+		records <- integration.NewXattr(full, attr, integration.AttributeExtended, imp.openACL(ctx, full))
+	}
 }

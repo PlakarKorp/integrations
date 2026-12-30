@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +46,7 @@ type share interface {
 	Create(ctx context.Context, p string) (plakarsmb.File, error)
 	Symlink(ctx context.Context, target, linkpath string) error
 	Chtimes(ctx context.Context, p string, mtime time.Time) error
+	SetSecurityDescriptor(ctx context.Context, p string, sd []byte) error
 	Close(ctx context.Context) error
 }
 
@@ -58,7 +60,8 @@ type Exporter struct {
 	cfg  *plakarsmb.Config
 	conn share
 
-	rootDir string
+	rootDir     string
+	restoreACLs bool
 }
 
 func NewExporter(ctx context.Context, opts *integration.Options, name string, config map[string]string) (integration.Exporter, error) {
@@ -67,23 +70,37 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 		return nil, err
 	}
 
+	restoreACLs := false
+	if v := config["restore_acls"]; v != "" {
+		if restoreACLs, err = strconv.ParseBool(v); err != nil {
+			return nil, fmt.Errorf("invalid restore_acls %q: want true or false", v)
+		}
+	}
+
 	conn, err := plakarsmb.Connect(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Exporter{
-		opts:    opts,
-		cfg:     cfg,
-		conn:    conn,
-		rootDir: cfg.Root,
+		opts:        opts,
+		cfg:         cfg,
+		conn:        conn,
+		rootDir:     cfg.Root,
+		restoreACLs: restoreACLs,
 	}, nil
 }
 
-func (p *Exporter) Root() string          { return p.rootDir }
-func (p *Exporter) Origin() string        { return p.cfg.Origin() }
-func (p *Exporter) Type() string          { return "smb" }
-func (p *Exporter) Flags() location.Flags { return 0 }
+func (p *Exporter) Root() string   { return p.rootDir }
+func (p *Exporter) Origin() string { return p.cfg.Origin() }
+func (p *Exporter) Type() string   { return "smb" }
+
+func (p *Exporter) Flags() location.Flags {
+	if p.restoreACLs {
+		return location.FLAG_EXPORTXATTR
+	}
+	return 0
+}
 
 func (p *Exporter) Ping(ctx context.Context) error {
 	_, err := p.conn.Lstat(ctx, p.rootDir)
@@ -103,6 +120,7 @@ func (p *Exporter) Export(ctx context.Context, _ map[string]string, records <-ch
 	// written below the restore root and below directories this restore
 	// created itself, which are collected here.
 	created := make(map[string]struct{})
+	acls := newACLs()
 
 	for {
 		select {
@@ -111,7 +129,15 @@ func (p *Exporter) Export(ctx context.Context, _ map[string]string, records <-ch
 
 		case record, ok := <-records:
 			if !ok {
+				p.applyACLs(ctx, acls, results)
 				return ret
+			}
+
+			if p.restoreACLs && record.Err == nil && record.IsXattr && record.XattrName == plakarsmb.SecurityAttr {
+				if err := acls.add(record, path.Join(p.rootDir, record.Pathname)); err != nil {
+					results <- record.Error(err)
+				}
+				continue
 			}
 
 			if record.Err != nil || record.IsXattr {
@@ -119,7 +145,11 @@ func (p *Exporter) Export(ctx context.Context, _ map[string]string, records <-ch
 				continue
 			}
 
-			if err := p.exportOne(ctx, record, created); err != nil {
+			err := p.exportOne(ctx, record, created)
+			if p.restoreACLs {
+				acls.entry(record, path.Join(p.rootDir, record.Pathname), err)
+			}
+			if err != nil {
 				results <- record.Error(err)
 			} else {
 				results <- record.Ok()
