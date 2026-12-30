@@ -17,6 +17,7 @@
 package importer
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -38,6 +39,7 @@ type Importer struct {
 	conn *plakarsmb.Conn
 
 	rootDir  string
+	noACLs   bool
 	excludes *exclude.RuleSet
 }
 
@@ -62,6 +64,7 @@ func NewImporter(appCtx context.Context, opts *integration.Options, name string,
 		cfg:      cfg,
 		conn:     conn,
 		rootDir:  cfg.Root,
+		noACLs:   opts.NoXattr,
 		excludes: excludes,
 	}, nil
 }
@@ -102,5 +105,16 @@ func (imp *Importer) Close(ctx context.Context) error {
 func (imp *Importer) open(ctx context.Context, p string) func() (io.ReadCloser, error) {
 	return func() (io.ReadCloser, error) {
 		return imp.conn.Open(ctx, p)
+	}
+}
+
+// openACL is the lazy reader of the security descriptor of p.
+func (imp *Importer) openACL(ctx context.Context, p string) func() (io.ReadCloser, error) {
+	return func() (io.ReadCloser, error) {
+		sd, err := imp.conn.SecurityDescriptor(ctx, p)
+		if err != nil {
+			return nil, fmt.Errorf("read ACL: %w", err)
+		}
+		return io.NopCloser(bytes.NewReader(sd)), nil
 	}
 }

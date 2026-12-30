@@ -42,6 +42,7 @@ import (
 type fakeShare struct {
 	reparse bool
 	entries map[string]*fakeEntry
+	acls    []string // "path=descriptor", in the order they were set
 }
 
 type fakeEntry struct {
@@ -192,7 +193,17 @@ func (f *fakeShare) Symlink(_ context.Context, target, linkpath string) error {
 }
 
 func (f *fakeShare) Chtimes(context.Context, string, time.Time) error { return nil }
-func (f *fakeShare) Close(context.Context) error                      { return nil }
+
+func (f *fakeShare) SetSecurityDescriptor(_ context.Context, p string, sd []byte) error {
+	p, err := f.resolve(p, true)
+	if err != nil {
+		return err
+	}
+	f.acls = append(f.acls, p+"="+string(sd))
+	return nil
+}
+
+func (f *fakeShare) Close(context.Context) error { return nil }
 
 func dirRecord(pathname string) *integration.Record {
 	return integration.NewRecord(pathname, "", integration.FileInfo{Lmode: os.ModeDir | 0o755}, nil, nil)

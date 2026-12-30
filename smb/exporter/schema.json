@@ -69,6 +69,11 @@
       "type": "string",
       "minLength": 1,
       "description": "Service principal of the server (default: cifs/<host>)"
+    },
+    "restore_acls": {
+      "type": "boolean",
+      "default": false,
+      "description": "Restore the owner, group and NT ACL of files and directories"
     }
   },
   "allOf": [
