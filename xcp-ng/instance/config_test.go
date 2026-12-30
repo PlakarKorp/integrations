@@ -87,6 +87,20 @@ func TestParseNetworkMapping(t *testing.T) {
 	}
 }
 
+func TestParseRecoveryNetwork(t *testing.T) {
+	got, err := instance.ParseSpawnOptions(map[string]string{"network_recovery_uuid": vmUUID})
+	require.NoError(t, err)
+	assert.Equal(t, vmUUID, got.RecoveryNetwork)
+
+	for _, params := range []map[string]string{
+		{"network_recovery_uuid": "quarantine"},
+		{"network_recovery_uuid": vmUUID, "network_adapter_restore_mode": "remove"},
+	} {
+		_, err := instance.ParseSpawnOptions(params)
+		assert.ErrorContains(t, err, "network_recovery_uuid")
+	}
+}
+
 func validParams() map[string]string {
 	return map[string]string{
 		"xapi_url":      "https://xcp.example.com",

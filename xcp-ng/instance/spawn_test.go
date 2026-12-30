@@ -2,6 +2,7 @@ package instance_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"path"
@@ -290,6 +291,27 @@ func TestSpawnOnAnotherNetwork(t *testing.T) {
 	err := spawnVM(context.Background(), t, sim, files, map[string]string{"network_mapping": "prod=" + vmUUID})
 	require.ErrorContains(t, err, vmUUID)
 	require.Len(t, sim.CallsTo("VDI.create"), created)
+}
+
+func TestSpawnOnTheRecoveryNetwork(t *testing.T) {
+	source := simulator.New(t)
+	var vifs []simulator.VIF
+	for i, name := range []string{"prod", "mapped", "missing"} {
+		network := source.AddNetwork(simulator.Network{NameLabel: name})
+		vifs = append(vifs, simulator.VIF{MAC: fmt.Sprintf("aa:bb:cc:dd:ee:0%d", i), Network: network.Object})
+	}
+	files := backupVM(t, source, source.AddVM(simulator.VM{Disks: []simulator.Disk{{Contents: []byte("root")}}, VIFs: vifs}))
+	sim, prod := drPool(t)
+	other := sim.AddNetwork(simulator.Network{NameLabel: "other"})
+	recovery := sim.AddNetwork(simulator.Network{NameLabel: "recovery"})
+	original := sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{MAC: vifs[0].MAC, Network: prod.Object}}}) // runs
+	params := map[string]string{"network_recovery_uuid": recovery.UUID, "network_mapping": "mapped=" + other.UUID, "start_vm": "true"}
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, params))
+
+	require.Len(t, sim.Record(recovery.Ref)["VIFs"], 3)
+	require.Empty(t, sim.Record(other.Ref)["VIFs"])
+	require.Equal(t, []any{original.VIFs[0].Ref}, sim.Record(prod.Ref)["VIFs"])
 }
 
 func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {
