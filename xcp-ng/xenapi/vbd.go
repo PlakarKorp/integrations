@@ -40,6 +40,12 @@ func (s VBDService) Create(ctx context.Context, vbd VBDRecord) (VBDRef, error) {
 	return ref, err
 }
 
+// Destroy unplugs the disk from its VM, which must not be running. The VDI
+// stays.
+func (s VBDService) Destroy(ctx context.Context, vbd VBDRef) error {
+	return s.rpc.Call(ctx, "VBD.destroy", nil, vbd)
+}
+
 // VBDRecord holds the VBD.get_record fields we use.
 type VBDRecord struct {
 	UUID string `json:"uuid"`

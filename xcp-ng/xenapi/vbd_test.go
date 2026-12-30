@@ -84,3 +84,12 @@ func TestVBDCreateKeepsTheIOPriority(t *testing.T) {
 	require.Equal(t, "ionice", record["qos_algorithm_type"])
 	require.Equal(t, map[string]string{"class": "5"}, record["qos_algorithm_params"])
 }
+
+func TestVBDDestroy(t *testing.T) {
+	rpc := &fakeRPC{result: `""`}
+
+	require.NoError(t, xenapi.New(rpc).VBD.Destroy(context.Background(), "OpaqueRef:vbd-1"))
+
+	require.Equal(t, "VBD.destroy", rpc.method)
+	require.Equal(t, []any{xenapi.VBDRef("OpaqueRef:vbd-1")}, rpc.params)
+}
