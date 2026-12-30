@@ -26,7 +26,6 @@ import (
 	"iter"
 	"path"
 
-	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integration-sdk/location"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
@@ -38,7 +37,7 @@ func init() {
 
 type Store struct {
 	cfg *plakarnfs.Config
-	fs  *nfs3.FS
+	fs  plakarnfs.FS
 
 	packfiles Buckets
 	states    Buckets
@@ -212,7 +211,7 @@ func (s *Store) putLock(ctx context.Context, lockID integration.MAC, rd io.Reade
 }
 
 func (s *Store) getLock(ctx context.Context, lockID integration.MAC) (io.ReadCloser, error) {
-	return openReader(ctx, s.fs, path.Join(s.Path("locks"), hex.EncodeToString(lockID[:])))
+	return s.fs.Open(ctx, path.Join(s.Path("locks"), hex.EncodeToString(lockID[:])))
 }
 
 func (s *Store) deleteLock(ctx context.Context, lockID integration.MAC) error {

@@ -17,7 +17,7 @@
 // Package common holds the NFS plumbing shared by the connectors: parsing the
 // nfs:// location, mounting an export and mapping NFS attributes.
 //
-// The connectors speak NFSv3 directly over ONC-RPC (no kernel mount, no root
+// The connectors speak NFSv3 and NFSv4 directly over ONC-RPC (no kernel mount, no root
 // privileges) using github.com/PlakarKorp/go-nfs.
 package common
 
@@ -35,8 +35,8 @@ import (
 	"strings"
 
 	"github.com/PlakarKorp/go-nfs/nfs3"
+	"github.com/PlakarKorp/go-nfs/nfs4"
 	"github.com/PlakarKorp/go-nfs/rpc"
-	"github.com/PlakarKorp/integration-sdk"
 )
 
 // writeChunk is how much of a stream is written at once.
@@ -55,7 +55,7 @@ func Copy(w io.Writer, r io.Reader) error {
 
 // WriteFile creates name with perm, truncating it if it is there, and
 // streams r into it.
-func WriteFile(ctx context.Context, fsys *nfs3.FS, name string, perm fs.FileMode, r io.Reader) error {
+func WriteFile(ctx context.Context, fsys FS, name string, perm fs.FileMode, r io.Reader) error {
 	f, err := fsys.OpenFile(ctx, name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
 		return err
@@ -67,32 +67,15 @@ func WriteFile(ctx context.Context, fsys *nfs3.FS, name string, perm fs.FileMode
 	return f.Close()
 }
 
-// FileInfo maps the attributes of an NFS file into an integration.FileInfo.
-//
-// dev is the export-wide device id (fsid); ino, uid, gid and nlink come
-// straight off the wire so Plakar can dedup, attribute ownership and detect
-// hardlinks.
-func FileInfo(fi *nfs3.FileInfo) integration.FileInfo {
-	attr := &fi.Attr
-	return integration.NewFileInfo(
-		fi.Name(),
-		fi.Size(),
-		fi.Mode(),
-		fi.ModTime(),
-		uint64(attr.Fsid),
-		uint64(attr.Fileid),
-		uint64(attr.Uid),
-		uint64(attr.Gid),
-		uint16(attr.Nlink),
-	)
-}
-
 // Config is the parsed, normalized form of a connector configuration map.
 type Config struct {
-	// Host is the NFS server hostname or IP. The MOUNT and NFS services
-	// are located through the server's portmapper on port 111; neither the
-	// portmapper nor the service ports can be overridden.
+	// Host is the NFS server hostname or IP. NFSv3 locates the MOUNT and
+	// NFS services through the server's portmapper on port 111, NFSv4 is on
+	// port 2049; no port can be overridden.
 	Host string
+	// Version is the protocol version: "3", "4" for the highest minor
+	// version the server has, or "4.0", "4.1" or "4.2" for that one only.
+	Version string
 	// Export is the server-side export to mount, e.g. "/exports/data".
 	Export string
 	// Root is the path to walk, relative to the export ("/" for the whole
@@ -132,7 +115,7 @@ type Config struct {
 //
 // A port in the location or a "port" parameter is rejected: the connectors
 // always go through the portmapper on port 111 and dial the ports it returns,
-// so a user-supplied port would be silently ignored.
+// or to port 2049 for NFSv4, so a user-supplied port would be silently ignored.
 func ParseConfig(config map[string]string) (*Config, error) {
 	target := config["location"]
 	if target == "" {
@@ -153,27 +136,33 @@ func ParseConfig(config map[string]string) (*Config, error) {
 	}
 
 	if parsed.Port() != "" || config["port"] != "" {
-		return nil, errors.New("port is not supported: the NFS and MOUNT services are located through the server's portmapper on port 111")
-	}
-
-	// The export field, when set, takes precedence over the URL path.
-	export := cleanAbs(parsed.Path)
-	if e := config["export"]; e != "" {
-		export = cleanAbs(e)
-	}
-	if export == "/" || export == "" {
-		return nil, errors.New("missing export path: set it in the location (nfs://host/export) or the export parameter")
-	}
-
-	root := "/"
-	if r := config["root"]; r != "" {
-		root = cleanAbs(r)
+		return nil, errors.New("port is not supported: NFSv3 services are located through the server's portmapper on port 111, NFSv4 is on port 2049")
 	}
 
 	cfg := &Config{
-		Host:   host,
-		Export: export,
-		Root:   root,
+		Host:    host,
+		Version: config["version"],
+	}
+	if cfg.Version == "" {
+		cfg.Version = "3"
+	}
+	if _, v4 := minors[cfg.Version]; !v4 && cfg.Version != "3" {
+		return nil, fmt.Errorf("invalid version %q: want 3, 4, 4.0, 4.1 or 4.2", cfg.Version)
+	}
+
+	// The export field, when set, takes precedence over the URL path.
+	cfg.Export = cleanAbs(parsed.Path)
+	if e := config["export"]; e != "" {
+		cfg.Export = cleanAbs(e)
+	}
+	// The root of an NFSv4 server holds its exports, and may be one.
+	if cfg.Export == "/" && cfg.Version == "3" {
+		return nil, errors.New("missing export path: set it in the location (nfs://host/export) or the export parameter")
+	}
+
+	cfg.Root = "/"
+	if r := config["root"]; r != "" {
+		cfg.Root = cleanAbs(r)
 	}
 
 	cfg.UID, err = parseID(config["uid"], 0)
@@ -197,6 +186,40 @@ func (c *Config) Origin() string {
 	return c.Host
 }
 
+// minors are the highest minor versions to ask for.
+var minors = map[string]uint32{"4": 2, "4.0": nfs4.MinorV40, "4.1": 1, "4.2": 2}
+
+// Connect mounts the export. The caller owns the returned file system and
+// must Close it.
+func Connect(ctx context.Context, cfg *Config) (FS, error) {
+	mount := connect4
+	if cfg.Version == "3" {
+		mount = connect3
+	}
+	fsys, err := mount(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("nfs %s: %w", cfg.Host, err)
+	}
+	return fsys, nil
+}
+
+// reservedPort tells to call from a port below 1024, which takes root to
+// bind: servers exporting with "secure" accept no other.
+func reservedPort() bool { return os.Geteuid() == 0 }
+
+func (c *Config) sysAuth() *rpc.AuthSys {
+	hostname, _ := os.Hostname()
+	return &rpc.AuthSys{MachineName: hostname, UID: c.UID, GID: c.GID}
+}
+
+// auth returns the authentication of the calls to version vers of NFS.
+func (c *Config) auth(vers uint32) (rpc.ClientAuth, error) {
+	if c.Sec == "sys" {
+		return c.sysAuth(), nil
+	}
+	return c.krb5Auth(nfs3.NFS_PROGRAM, vers)
+}
+
 // reconnect is how many times a call is sent again after the server closes
 // the connection.
 const reconnect = 3
@@ -206,32 +229,46 @@ const reconnect = 3
 // whose length is not a multiple of 4.
 const readSize = 1<<20 - 4096
 
-// Connect mounts the export. The caller owns the returned file system and
-// must Close it.
-func Connect(ctx context.Context, cfg *Config) (*nfs3.FS, error) {
-	hostname, _ := os.Hostname()
-	sys := &rpc.AuthSys{MachineName: hostname, UID: cfg.UID, GID: cfg.GID}
-	auth := rpc.ClientAuth(sys)
-	if cfg.Sec != "sys" {
-		var err error
-		if auth, err = cfg.krb5Auth(nfs3.NFS_PROGRAM, nfs3.NFS_V3); err != nil {
-			return nil, fmt.Errorf("nfs %s: %w", cfg.Host, err)
-		}
+func connect3(ctx context.Context, cfg *Config) (FS, error) {
+	auth, err := cfg.auth(nfs3.NFS_V3)
+	if err != nil {
+		return nil, err
 	}
 	fsys, err := nfs3.Mount(ctx, cfg.Host, cfg.Export, &nfs3.Options{
 		Auth: auth,
 		// MOUNT takes no Kerberos: a mount daemon refuses it.
-		MountAuth: sys,
-		// Servers exporting with "secure" only accept a reserved source
-		// port, which takes root to bind.
-		ReservedPort: os.Geteuid() == 0,
+		MountAuth:    cfg.sysAuth(),
+		ReservedPort: reservedPort(),
 		Reconnect:    reconnect,
 		ReadSize:     readSize,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("nfs %s: %w", cfg.Host, err)
+		return nil, err
 	}
-	return fsys, nil
+	return NFS3(fsys), nil
+}
+
+func connect4(ctx context.Context, cfg *Config) (FS, error) {
+	auth, err := cfg.auth(nfs4.NFS_V4)
+	if err != nil {
+		return nil, err
+	}
+	fsys, err := nfs4.Mount(ctx, cfg.Host, cfg.Export, &nfs4.Options{
+		Minor:        minors[cfg.Version],
+		Auth:         auth,
+		ReservedPort: reservedPort(),
+		Reconnect:    reconnect,
+		ReadSize:     readSize,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Mount falls back to what the server has.
+	if got := fmt.Sprintf("4.%d", fsys.Client.Minor()); cfg.Version != "4" && got != cfg.Version {
+		_ = fsys.Close(ctx)
+		return nil, fmt.Errorf("the server does not serve NFSv%s, only up to %s", cfg.Version, got)
+	}
+	return NFS4(fsys), nil
 }
 
 // cleanAbs normalizes p to a cleaned absolute path ("/" for empty input). All

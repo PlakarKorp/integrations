@@ -27,27 +27,17 @@ import (
 	"path"
 	"time"
 
-	"github.com/PlakarKorp/go-nfs/nfs3"
 	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
 )
 
 // cleanupTimeout bounds the removal of a temp file after a failed write.
 var cleanupTimeout = 10 * time.Second
 
-// openReader opens the file at p for streaming reads.
-func openReader(ctx context.Context, fsys *nfs3.FS, p string) (io.ReadCloser, error) {
-	f, err := fsys.Open(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	return f, nil
-}
-
 // writeFileAtomic writes r to a temp file under tmpDir, then renames it to
-// finalPath, so a reader never observes a partially written file. NFSv3
-// RENAME is atomic (RFC 1813 §3.3.14) regardless of which directories the
+// finalPath, so a reader never observes a partially written file. RENAME
+// is atomic (RFC 1813 §3.3.14, RFC 8881 §18.26) regardless of which directories the
 // temp and final names live in, as long as they're on the same export.
-func writeFileAtomic(ctx context.Context, fsys *nfs3.FS, finalPath, tmpDir string, perm fs.FileMode, r io.Reader) (int64, error) {
+func writeFileAtomic(ctx context.Context, fsys plakarnfs.FS, finalPath, tmpDir string, perm fs.FileMode, r io.Reader) (int64, error) {
 	tmp, err := tempName(tmpDir)
 	if err != nil {
 		return 0, err
@@ -96,7 +86,7 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 // mkdirAll creates pathname and its missing parents. It looks before it
 // creates: a Linux server refuses MKDIR in a parent the caller cannot write
 // to before it notices the directory is already there.
-func mkdirAll(ctx context.Context, fsys *nfs3.FS, pathname string, perm fs.FileMode) error {
+func mkdirAll(ctx context.Context, fsys plakarnfs.FS, pathname string, perm fs.FileMode) error {
 	fi, err := fsys.Stat(ctx, pathname)
 	switch {
 	case err == nil && fi.IsDir():

@@ -7,8 +7,8 @@ client access files on a remote server as if they were local. It is ubiquitous
 in datacenter and enterprise environments for shared storage, home directories
 and appliance exports (NAS).
 
-This integration speaks **NFSv3 directly over ONC-RPC**, with Unix or Kerberos
-authentication — it does not rely on a
+This integration speaks **NFSv3 and NFSv4 (4.0, 4.1 and 4.2) directly over
+ONC-RPC**, with Unix or Kerberos authentication — it does not rely on a
 kernel mount and needs no root privileges or `mount` capability on the host. It
 uses the [PlakarKorp/go-nfs](https://github.com/PlakarKorp/go-nfs) library.
 
@@ -37,9 +37,11 @@ The supported configuration options are:
   subpath (or the `root` option) narrows the walk within that export.
 * `root`: path to walk/restore, or to the repository when used as storage,
   relative to the mounted export (default: the whole export).
+* `version`: `3` (default), `4` for the highest minor version the server has, or
+  `4.0`, `4.1` or `4.2` for that one only.
 * `uid` / `gid`: numeric credentials presented to the server as the `AUTH_UNIX`
-  identity used for authorization (default: `0`). With Kerberos, only used to
-  mount the export.
+  identity used for authorization (default: `0`). Not used with Kerberos, except
+  to mount an NFSv3 export.
 * `sec`: `sys` (default) for `AUTH_UNIX`, or `krb5` for Kerberos authentication,
   `krb5i` to add integrity and `krb5p` encryption.
 
@@ -66,8 +68,8 @@ $ plakar backup -o uid=1000 -o gid=1000 nfs://nas.example.com/exports/home/alice
 # restore the snapshot "abc" onto an NFS export
 $ plakar restore -to nfs://nas.example.com/exports/restore abc
 
-# back up an export encrypted and authenticated with Kerberos
-$ plakar source add nas nfs://nas.example.com/exports/data \
+# back up an NFSv4 export, encrypted and authenticated with Kerberos
+$ plakar source add nas nfs://nas.example.com/exports/data version=4 \
     sec=krb5p principal=backup@EXAMPLE.COM keytab=/etc/plakar/backup.keytab
 $ plakar backup @nas
 
@@ -80,12 +82,20 @@ $ plakar at nfs://nas.example.com/exports/backups backup /home/alice
 
 ## Limitations
 
-* Only **NFSv3** is supported. NFSv4, NFS-over-UDP and RPC-with-TLS are not.
-* The server is always reached through its **portmapper on port 111**, which
-  hands out the MOUNT and NFS ports. Neither can be set by hand: a port in the
-  location is rejected.
-* With `sec=sys`, authorization uses `AUTH_UNIX` (numeric uid/gid). The export must permit the
-  presented credentials (e.g. an `*(rw,no_root_squash)`-style export, or a
+* NFS-over-UDP and RPC-with-TLS are not supported.
+* Ports cannot be set by hand, and one in the location is rejected. NFSv3 servers
+  are reached through their **portmapper on port 111**, which hands out the MOUNT
+  and NFS ports, NFSv4 servers on **port 2049**.
+* NFSv4 paths start at the root the server chose: a Linux export with `fsid=0`
+  is `/`, and the exports below it lose its path. The location of an export may
+  differ from the NFSv3 one.
+* NFSv4 servers may send the names of owners instead of their ids, most do with
+  Kerberos. The backup then holds the name, and `65534` for the id.
+* Some Linux kernels (seen on 7.2 and 7.3) corrupt the checksum of `krb5i` READ
+  replies under load. The corruption is detected and the file reported as an
+  error. `krb5p` is not affected.
+* With `sec=sys`, authorization uses `AUTH_UNIX` (numeric uid/gid). The export
+  must permit the presented credentials (e.g. an `*(rw,no_root_squash)`-style export, or a
   matching uid).
 * On restore, only **regular files and directories** are reconstructed. Symlinks,
   device nodes, sockets and FIFOs are reported as errors. File modes are applied

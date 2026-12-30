@@ -8,14 +8,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/PlakarKorp/go-nfs/nfs3"
 	"github.com/PlakarKorp/integration-sdk"
 	"github.com/PlakarKorp/integrations/nfs/internal/nfstest"
 )
 
 // snapshot describes everything below dir but skip: the type of each entry,
 // the content of files and the target of symlinks.
-func snapshot(t testing.TB, fsys *nfs3.FS, dir, skip string, into map[string]string) {
+func snapshot(t testing.TB, fsys *nfstest.Export, dir, skip string, into map[string]string) {
 	t.Helper()
 	ctx := context.Background()
 	entries, err := fsys.ReadDir(ctx, dir)
@@ -68,63 +67,67 @@ func FuzzExportContainment(f *testing.F) {
 	f.Add("/a\x00b", byte(1), "//", byte(0))
 	f.Add("/real", byte(1), "/real/secret", byte(1))
 
-	fsys := nfstest.Mount(f)
+	mounts := []*nfstest.Export{nfstest.Mount(f, "3"), nfstest.Mount(f, "4.2")}
 	var run atomic.Uint64
 	ctx := context.Background()
 
 	f.Fuzz(func(t *testing.T, path1 string, kind1 byte, path2 string, kind2 byte) {
-		base := fmt.Sprintf("/run-%d", run.Add(1))
-		defer func() {
-			if err := fsys.RemoveAll(ctx, base); err != nil {
-				t.Fatalf("cleanup: %v", err)
-			}
-		}()
-		for _, err := range []error{
-			fsys.MkdirAll(ctx, base+"/outside", 0o755),
-			fsys.WriteFile(ctx, base+"/outside/secret", []byte("original"), 0o600),
-			fsys.MkdirAll(ctx, base+"/restore/real", 0o755),
-			fsys.Symlink(ctx, "../outside", base+"/restore/esc"),
-			fsys.Symlink(ctx, "../outside/secret", base+"/restore/file-link"),
-			fsys.Symlink(ctx, "../nowhere/x", base+"/restore/dangling"),
-		} {
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		restore := base + "/restore"
-		before := make(map[string]string)
-		snapshot(t, fsys, "/", restore, before)
+		for _, fsys := range mounts {
+			func() {
+				base := fmt.Sprintf("/run-%d", run.Add(1))
+				defer func() {
+					if err := fsys.RemoveAll(ctx, base); err != nil {
+						t.Fatalf("cleanup: %v", err)
+					}
+				}()
+				for _, err := range []error{
+					fsys.MkdirAll(ctx, base+"/outside", 0o755),
+					fsys.WriteFile(ctx, base+"/outside/secret", []byte("original"), 0o600),
+					fsys.MkdirAll(ctx, base+"/restore/real", 0o755),
+					fsys.Symlink(ctx, "../outside", base+"/restore/esc"),
+					fsys.Symlink(ctx, "../outside/secret", base+"/restore/file-link"),
+					fsys.Symlink(ctx, "../nowhere/x", base+"/restore/dangling"),
+				} {
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				restore := base + "/restore"
+				before := make(map[string]string)
+				snapshot(t, fsys, "/", restore, before)
 
-		rec := func(pathname string, kind byte) *integration.Record {
-			switch kind % 4 {
-			case 0:
-				return dirRecord(pathname)
-			case 1:
-				return fileRecord(pathname, "payload")
-			case 2:
-				return record(pathname, "../outside/secret", os.ModeSymlink|0o777, "")
-			default:
-				return record(pathname, "", os.ModeNamedPipe|0o600, "")
-			}
-		}
-		export(t, fsys, restore, dirRecord("/"), rec(path1, kind1), rec(path2, kind2))
+				rec := func(pathname string, kind byte) *integration.Record {
+					switch kind % 4 {
+					case 0:
+						return dirRecord(pathname)
+					case 1:
+						return fileRecord(pathname, "payload")
+					case 2:
+						return record(pathname, "../outside/secret", os.ModeSymlink|0o777, "")
+					default:
+						return record(pathname, "", os.ModeNamedPipe|0o600, "")
+					}
+				}
+				export(t, fsys, restore, dirRecord("/"), rec(path1, kind1), rec(path2, kind2))
 
-		after := make(map[string]string)
-		snapshot(t, fsys, "/", restore, after)
-		for name, was := range before {
-			if is, ok := after[name]; !ok {
-				t.Errorf("%s was removed", name)
-			} else if is != was {
-				t.Errorf("%s changed from %s to %s", name, was, is)
-			}
-		}
-		for name, is := range after {
-			if _, ok := before[name]; !ok {
-				t.Errorf("%s (%s) was created outside the root", name, is)
-			}
-		}
-		if t.Failed() {
-			t.Logf("records: %q (kind %d), %q (kind %d)", path1, kind1%4, path2, kind2%4)
+				after := make(map[string]string)
+				snapshot(t, fsys, "/", restore, after)
+				for name, was := range before {
+					if is, ok := after[name]; !ok {
+						t.Errorf("%s was removed", name)
+					} else if is != was {
+						t.Errorf("%s changed from %s to %s", name, was, is)
+					}
+				}
+				for name, is := range after {
+					if _, ok := before[name]; !ok {
+						t.Errorf("%s (%s) was created outside the root", name, is)
+					}
+				}
+				if t.Failed() {
+					t.Logf("records: %q (kind %d), %q (kind %d)", path1, kind1%4, path2, kind2%4)
+				}
+			}()
 		}
 	})
 }

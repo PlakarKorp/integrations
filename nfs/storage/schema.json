@@ -13,6 +13,12 @@
       "description": "NFS location URI: nfs://<host>[/<export>[/<subpath>]]",
       "pattern": "^nfs://[^/]+(/.*)?$"
     },
+    "version": {
+      "type": "string",
+      "enum": ["3", "4", "4.0", "4.1", "4.2"],
+      "default": "3",
+      "description": "NFS protocol version: 4 picks the highest minor version the server has"
+    },
     "export": {
       "type": "string",
       "pattern": "^/",

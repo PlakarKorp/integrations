@@ -6,8 +6,8 @@ github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c h1:udKWzYgxTojEK
 github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
 github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERoyfY=
 github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
-github.com/PlakarKorp/go-nfs v1.0.0 h1:DUJIgOokkIlfAlq1FgfUYrjC0poaXb2J94qaxWCcQUc=
-github.com/PlakarKorp/go-nfs v1.0.0/go.mod h1:ba3FUVnFRsKFmGgllXMY7+UXfSgBfPvp+C6m2+VEAx8=
+github.com/PlakarKorp/go-nfs v1.1.0 h1:XaROMK5msTdpq0SQZLJua2yEIgT56CwVvrIuI9KPi/Y=
+github.com/PlakarKorp/go-nfs v1.1.0/go.mod h1:ba3FUVnFRsKFmGgllXMY7+UXfSgBfPvp+C6m2+VEAx8=
 github.com/PlakarKorp/integration-sdk v1.1.8 h1:1ijXXnWsP6vCRs0YBfdNV6P49T4EtQte0sZ1HY8Z7s0=
 github.com/PlakarKorp/integration-sdk v1.1.8/go.mod h1:y6fNrqPDScbKaPEI/nSxvUR1cUSoDmefJNgtko8u4Xw=
 github.com/cenkalti/backoff/v4 v4.3.0 h1:MyRJ/UdXutAwSAT+s3wNd7MfTIcy71VQueUuFK343L8=

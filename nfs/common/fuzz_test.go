@@ -1,4 +1,4 @@
-package common
+package common_test
 
 import (
 	"net/url"
@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	plakarnfs "github.com/PlakarKorp/integrations/nfs/common"
 )
 
 // FuzzParseConfig checks that whatever the configuration, a Config that
@@ -21,7 +23,7 @@ func FuzzParseConfig(f *testing.F) {
 	f.Add("nfs://", "", "", "", "", "")
 	f.Add("nfs://user:secret@host/export?x=y#frag", "", "", "", "", "")
 	f.Fuzz(func(t *testing.T, location, export, root, uid, gid, port string) {
-		cfg, err := ParseConfig(map[string]string{
+		cfg, err := plakarnfs.ParseConfig(map[string]string{
 			"location": location, "export": export, "root": root,
 			"uid": uid, "gid": gid, "port": port,
 		})
