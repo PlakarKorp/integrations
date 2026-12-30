@@ -16,7 +16,7 @@
 
 // Package common holds the SMB-specific plumbing shared by the importer and
 // exporter: parsing the smb:// location, dialing the server, authenticating
-// with NTLMv2 and mounting a share.
+// with NTLMv2 or Kerberos and mounting a share.
 //
 // It speaks SMB2/3 directly over TCP using github.com/PlakarKorp/go-smb;
 // there is no kernel mount and no dependency on a system smbclient.
@@ -37,6 +37,7 @@ import (
 
 	"github.com/PlakarKorp/go-smb/client"
 	"github.com/PlakarKorp/go-smb/smb2"
+	krb5client "github.com/jcmturner/gokrb5/v8/client"
 )
 
 const defaultPort = "445"
@@ -53,6 +54,7 @@ type File interface {
 // closes the TCP connection it owns.
 type Conn struct {
 	session *client.Session
+	krb5    *krb5client.Client // nil with NTLM
 	Share   *client.Share
 }
 
@@ -64,7 +66,8 @@ type Config struct {
 	Root         string // path to walk within the share, "/" for the whole share
 	User         string
 	Password     string
-	Domain       string
+	Domain       string    // NTLM domain or Kerberos realm
+	Kerberos     *Kerberos // nil for NTLM
 	mountTimeout time.Duration
 }
 
@@ -159,9 +162,8 @@ func ParseConfig(config map[string]string) (*Config, error) {
 		}
 	}
 
-	if cfg.User == "" {
-		// SMB requires a principal; "Guest" is the conventional anonymous user.
-		cfg.User = "Guest"
+	if err := parseAuth(cfg, config); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil
@@ -178,7 +180,25 @@ func (c *Config) Origin() string {
 
 // Connect dials the server, authenticates and mounts the share. The caller owns
 // the returned Conn and must Close it.
-func Connect(ctx context.Context, cfg *Config) (*Conn, error) {
+func Connect(ctx context.Context, cfg *Config) (_ *Conn, err error) {
+	var auth client.Authenticator = &client.NTLM{
+		User:     cfg.User,
+		Password: cfg.Password,
+		Domain:   cfg.Domain,
+	}
+	var krb5 *krb5client.Client
+	if cfg.Kerberos != nil {
+		if krb5, err = login(cfg); err != nil {
+			return nil, fmt.Errorf("kerberos: %w", err)
+		}
+		defer func() {
+			if err != nil {
+				krb5.Destroy()
+			}
+		}()
+		auth = newKerberosAuth(krb5, cfg)
+	}
+
 	addr := net.JoinHostPort(cfg.Host, cfg.Port)
 
 	d := net.Dialer{Timeout: cfg.mountTimeout}
@@ -188,11 +208,7 @@ func Connect(ctx context.Context, cfg *Config) (*Conn, error) {
 	}
 
 	dialer := &client.Dialer{
-		Auth: &client.NTLM{
-			User:     cfg.User,
-			Password: cfg.Password,
-			Domain:   cfg.Domain,
-		},
+		Auth:           auth,
 		RequireSigning: true,
 	}
 
@@ -211,7 +227,7 @@ func Connect(ctx context.Context, cfg *Config) (*Conn, error) {
 		return nil, fmt.Errorf("mount share %q on %s: %w", cfg.Share, addr, err)
 	}
 
-	return &Conn{session: session, Share: share}, nil
+	return &Conn{session: session, krb5: krb5, Share: share}, nil
 }
 
 // Lstat returns the attributes of p (a canonical "/abs" share path) without
@@ -339,6 +355,9 @@ func (c *Conn) Close(ctx context.Context) error {
 		if err := c.session.Logoff(ctx); err != nil && first == nil {
 			first = err
 		}
+	}
+	if c.krb5 != nil {
+		c.krb5.Destroy()
 	}
 	return first
 }

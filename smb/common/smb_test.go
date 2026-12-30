@@ -187,3 +187,47 @@ func TestParseConfigRedactsCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestParseConfigKerberos(t *testing.T) {
+	const location = "smb://host/share"
+	tests := []struct {
+		name    string
+		config  map[string]string
+		want    *Kerberos
+		wantErr string
+	}{
+		{name: "ntlm is the default", config: map[string]string{}},
+		{name: "explicit ntlm", config: map[string]string{"auth": "ntlm"}},
+		{name: "ambient ccache", config: map[string]string{"auth": "kerberos"}, want: &Kerberos{}},
+		{
+			name:   "keytab",
+			config: map[string]string{"auth": "kerberos", "username": "alice", "keytab": "/k", "krb5_conf": "/c", "spn": "cifs/nas"},
+			want:   &Kerberos{Keytab: "/k", Conf: "/c", SPN: "cifs/nas"},
+		},
+		{name: "unknown mechanism", config: map[string]string{"auth": "basic"}, wantErr: "unknown auth"},
+		{name: "keytab with ntlm", config: map[string]string{"keytab": "/k"}, wantErr: "auth=kerberos"},
+		{name: "password without username", config: map[string]string{"auth": "kerberos", "password": "s3cret"}, wantErr: "username"},
+		{name: "keytab without username", config: map[string]string{"auth": "kerberos", "keytab": "/k"}, wantErr: "username"},
+		{
+			name:    "two credentials",
+			config:  map[string]string{"auth": "kerberos", "username": "alice", "password": "s3cret", "keytab": "/k"},
+			wantErr: "mutually exclusive",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.config["location"] = location
+			cfg, err := ParseConfig(tt.config)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.NotContains(t, err.Error(), "s3cret")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Kerberos)
+			if tt.want != nil && tt.config["username"] == "" {
+				assert.Empty(t, cfg.User, "kerberos has no guest")
+			}
+		})
+	}
+}
