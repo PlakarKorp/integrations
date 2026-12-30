@@ -44,8 +44,8 @@ type restoreDisk struct {
 // writeDisk writes the contents of a disk to a new one, and sets its vdi.
 type writeDisk func(ctx context.Context, slot string, d *restoreDisk, r io.Reader) error
 
-// read reads the records to the end, and hands the disks to write.
-func (s *restoreSource) read(ctx context.Context, records <-chan *integration.Record, results chan<- *integration.Result, write writeDisk) error {
+// walk goes over the records to the end, and hands the disks to write.
+func (s *restoreSource) walk(ctx context.Context, records <-chan *integration.Record, results chan<- *integration.Result, write writeDisk) error {
 	s.disks = map[string]*restoreDisk{}
 	for {
 		select {

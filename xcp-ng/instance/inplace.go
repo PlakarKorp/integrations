@@ -62,7 +62,7 @@ func (p *inPlace) run(ctx context.Context, records <-chan *integration.Record, r
 			}
 		}
 	}()
-	if err := p.read(ctx, records, results, p.writeDisk); err != nil {
+	if err := p.walk(ctx, records, results, p.writeDisk); err != nil {
 		return err
 	}
 	if err := p.check(ctx); err != nil {

@@ -50,7 +50,7 @@ func (s *spawn) run(ctx context.Context, records <-chan *integration.Record, res
 			}
 		}
 	}()
-	if err := s.read(ctx, records, results, s.writeDisk); err != nil {
+	if err := s.walk(ctx, records, results, s.writeDisk); err != nil {
 		return err
 	}
 	if err := s.finish(ctx); err != nil {
