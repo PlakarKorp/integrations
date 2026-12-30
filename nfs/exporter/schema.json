@@ -28,13 +28,35 @@
       "type": "integer",
       "minimum": 0,
       "default": 0,
-      "description": "Numeric UID presented to the server as AUTH_UNIX credential"
+      "description": "Numeric UID presented to the server as AUTH_UNIX credential, with sec=sys"
     },
     "gid": {
       "type": "integer",
       "minimum": 0,
       "default": 0,
-      "description": "Numeric GID presented to the server as AUTH_UNIX credential"
+      "description": "Numeric GID presented to the server as AUTH_UNIX credential, with sec=sys"
+    },
+    "sec": {
+      "type": "string",
+      "enum": ["sys", "krb5", "krb5i", "krb5p"],
+      "default": "sys",
+      "description": "Security flavor: sys presents uid and gid; krb5 authenticates with Kerberos, krb5i adds integrity and krb5p encryption"
+    },
+    "principal": {
+      "type": "string",
+      "description": "Kerberos principal to log in as, user@REALM (the default realm when left out)"
+    },
+    "keytab": {
+      "type": "string",
+      "description": "Path to the keytab holding the key of the principal"
+    },
+    "krb5_conf": {
+      "type": "string",
+      "description": "Path to the Kerberos configuration (default: $KRB5_CONFIG, then /etc/krb5.conf)"
+    },
+    "service_principal": {
+      "type": "string",
+      "description": "Kerberos principal of the server, without its realm (default: nfs/<host>)"
     }
   }
 }

@@ -125,6 +125,46 @@ func TestParseConfig(t *testing.T) {
 	}
 }
 
+func TestParseConfigSecurity(t *testing.T) {
+	t.Setenv("KRB5_CONFIG", "/env/krb5.conf")
+	krb := func(kv ...string) map[string]string {
+		m := map[string]string{"location": "nfs://nas.example.com/e", "sec": "krb5i", "principal": "alice@R", "keytab": "/k"}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+
+	cfg, err := ParseConfig(map[string]string{"location": "nfs://nas.example.com/e"})
+	if err != nil || cfg.Sec != "sys" {
+		t.Errorf("default: %+v, %v; want sec sys", cfg, err)
+	}
+	cfg, err = ParseConfig(krb())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sec != "krb5i" || cfg.Principal != "alice@R" || cfg.Keytab != "/k" ||
+		cfg.Krb5Conf != "/env/krb5.conf" || cfg.ServicePrincipal != "nfs/nas.example.com" {
+		t.Errorf("krb5i: %+v", cfg)
+	}
+	cfg, err = ParseConfig(krb("krb5_conf", "/c", "service_principal", "nfs/other"))
+	if err != nil || cfg.Krb5Conf != "/c" || cfg.ServicePrincipal != "nfs/other" {
+		t.Errorf("overrides: %+v, %v", cfg, err)
+	}
+
+	for name, config := range map[string]map[string]string{
+		"unknown flavor":       krb("sec", "krb6"),
+		"no principal":         krb("principal", ""),
+		"no keytab":            krb("keytab", ""),
+		"kerberos without sec": krb("sec", ""),
+		"kerberos over sys":    krb("sec", "sys"),
+	} {
+		if cfg, err := ParseConfig(config); err == nil {
+			t.Errorf("%s: accepted as %+v", name, cfg)
+		}
+	}
+}
+
 func TestFileInfo(t *testing.T) {
 	fsys := nfstest.Mount(t)
 	ctx := context.Background()
