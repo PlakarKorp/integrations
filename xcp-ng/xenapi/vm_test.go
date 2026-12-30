@@ -43,6 +43,7 @@ const vmRecordJSON = `{
   "other_config": {"base_template_name": "Debian Bookworm 12"},
   "VBDs": ["OpaqueRef:vbd-1", "OpaqueRef:vbd-2"],
   "VIFs": ["OpaqueRef:vif-1"],
+  "VTPMs": ["OpaqueRef:vtpm-1"],
   "guest_metrics": "OpaqueRef:gm-1",
   "VCPUs_max": 4,
   "VCPUs_at_startup": 2,
@@ -79,6 +80,7 @@ func TestVMGetRecord(t *testing.T) {
 	require.Equal(t, map[string]string{"base_template_name": "Debian Bookworm 12"}, vm.OtherConfig)
 	require.Equal(t, []xenapi.VBDRef{"OpaqueRef:vbd-1", "OpaqueRef:vbd-2"}, vm.VBDs)
 	require.Equal(t, []xenapi.VIFRef{"OpaqueRef:vif-1"}, vm.VIFs)
+	require.Equal(t, []string{"OpaqueRef:vtpm-1"}, vm.VTPMs)
 	require.Equal(t, xenapi.GuestMetricsRef("OpaqueRef:gm-1"), vm.GuestMetrics)
 	require.Equal(t, xapi.Int64(4), vm.VCPUsMax)
 	require.Equal(t, xapi.Int64(2), vm.VCPUsAtStartup)
@@ -148,6 +150,27 @@ func TestVMSnapshot(t *testing.T) {
 	require.Equal(t, "VM.snapshot", rpc.method)
 	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1"), "plakar"}, rpc.params)
 	require.Equal(t, xenapi.VMRef("OpaqueRef:snap-1"), ref)
+}
+
+func TestVMCreate(t *testing.T) {
+	rpc := &fakeRPC{result: `"OpaqueRef:vm-1"`}
+	record := map[string]json.RawMessage{"name_label": json.RawMessage(`"web-01"`)}
+
+	ref, err := xenapi.New(rpc).VM.Create(context.Background(), record)
+	require.NoError(t, err)
+
+	require.Equal(t, "VM.create", rpc.method)
+	require.Equal(t, []any{record}, rpc.params)
+	require.Equal(t, xenapi.VMRef("OpaqueRef:vm-1"), ref)
+}
+
+func TestVMSetBIOSStrings(t *testing.T) {
+	rpc := &fakeRPC{}
+
+	require.NoError(t, xenapi.New(rpc).VM.SetBIOSStrings(context.Background(), "OpaqueRef:vm-1", map[string]string{"bios-vendor": "Xen"}))
+
+	require.Equal(t, "VM.set_bios_strings", rpc.method)
+	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1"), map[string]string{"bios-vendor": "Xen"}}, rpc.params)
 }
 
 func TestVMDestroy(t *testing.T) {

@@ -1,6 +1,7 @@
 package xenapi
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
@@ -8,6 +9,13 @@ import (
 
 type NetworkService struct {
 	objects[NetworkRecord]
+}
+
+// GetByNameLabel returns the networks named name: names are not unique.
+func (s NetworkService) GetByNameLabel(ctx context.Context, name string) ([]NetworkRef, error) {
+	var refs []NetworkRef
+	err := s.rpc.Call(ctx, "network.get_by_name_label", &refs, name)
+	return refs, err
 }
 
 // NetworkRecord holds the network.get_record fields we use.

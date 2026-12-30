@@ -2,6 +2,7 @@ package xenapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
@@ -36,4 +37,33 @@ func TestVBDGetRecord(t *testing.T) {
 	require.Equal(t, "RW", vbd.Mode)
 	require.True(t, vbd.Unpluggable)
 	require.Equal(t, map[string]string{"owner": "true"}, vbd.OtherConfig)
+}
+
+func TestVBDCreate(t *testing.T) {
+	rpc := &fakeRPC{result: `"OpaqueRef:vbd-1"`}
+
+	ref, err := xenapi.New(rpc).VBD.Create(context.Background(), xenapi.VBDRecord{
+		VM: "OpaqueRef:vm-1", VDI: "OpaqueRef:vdi-1", Type: xenapi.VBDTypeDisk,
+		Userdevice: "1", Bootable: true, Mode: "RW", Unpluggable: true,
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, xenapi.VBDRef("OpaqueRef:vbd-1"), ref)
+	require.Equal(t, "VBD.create", rpc.method)
+	require.Len(t, rpc.params, 1)
+	got, err := json.Marshal(rpc.params[0])
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+  "VM": "OpaqueRef:vm-1",
+  "VDI": "OpaqueRef:vdi-1",
+  "userdevice": "1",
+  "bootable": true,
+  "mode": "RW",
+  "type": "Disk",
+  "unpluggable": true,
+  "empty": false,
+  "other_config": {},
+  "qos_algorithm_type": "",
+  "qos_algorithm_params": {}
+}`, string(got))
 }

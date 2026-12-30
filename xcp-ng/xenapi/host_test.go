@@ -23,13 +23,13 @@ func TestPoolGet(t *testing.T) {
 		}
 		require.Equal(t, "pool.get_record", method)
 		require.Equal(t, []any{xenapi.PoolRef("OpaqueRef:pool-1")}, params)
-		return `{"uuid": "pool-uuid", "master": "OpaqueRef:host-1"}`
+		return `{"uuid": "pool-uuid", "master": "OpaqueRef:host-1", "default_SR": "OpaqueRef:sr-1"}`
 	}))
 
 	pool, err := api.Pool.Get(context.Background())
 	require.NoError(t, err)
 
-	require.Equal(t, xenapi.PoolRecord{UUID: "pool-uuid", Master: "OpaqueRef:host-1"}, pool)
+	require.Equal(t, xenapi.PoolRecord{UUID: "pool-uuid", Master: "OpaqueRef:host-1", DefaultSR: "OpaqueRef:sr-1"}, pool)
 }
 
 func TestPoolGetFailsWithoutPool(t *testing.T) {

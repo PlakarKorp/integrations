@@ -1,13 +1,33 @@
 package xenapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
 )
 
 type VIFService struct {
 	objects[VIFRecord]
+}
+
+// Create adds a NIC to vm, on network, with everything else as in vif.Raw:
+// MAC, device, MTU, locking mode, ...
+func (s VIFService) Create(ctx context.Context, vm VMRef, network NetworkRef, vif VIFRecord) (VIFRef, error) {
+	var record map[string]any
+	if err := json.Unmarshal(vif.Raw, &record); err != nil {
+		return "", fmt.Errorf("decode vif: %w", err)
+	}
+	if record == nil { // JSON null
+		return "", errors.New("empty vif record")
+	}
+	record["VM"] = vm
+	record["network"] = network
+	var ref VIFRef
+	err := s.rpc.Call(ctx, "VIF.create", &ref, record)
+	return ref, err
 }
 
 // VIFRecord holds the VIF.get_record fields we use.
