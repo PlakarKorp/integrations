@@ -2,11 +2,43 @@ package xenapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xenapi"
 	"github.com/stretchr/testify/require"
 )
+
+func TestVDICreate(t *testing.T) {
+	rpc := &fakeRPC{result: `"OpaqueRef:vdi-1"`}
+
+	ref, err := xenapi.New(rpc).VDI.Create(context.Background(), xenapi.NewVDI{
+		NameLabel:   "root",
+		SR:          "OpaqueRef:sr-1",
+		VirtualSize: 10737418240,
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, xenapi.VDIRef("OpaqueRef:vdi-1"), ref)
+	require.Equal(t, "VDI.create", rpc.method)
+	require.Len(t, rpc.params, 1)
+	// XAPI wants every field, and maps rather than null.
+	got, err := json.Marshal(rpc.params[0])
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+  "name_label": "root",
+  "name_description": "",
+  "SR": "OpaqueRef:sr-1",
+  "virtual_size": 10737418240,
+  "type": "user",
+  "sharable": false,
+  "read_only": false,
+  "other_config": {},
+  "xenstore_data": {},
+  "sm_config": {},
+  "tags": []
+}`, string(got))
+}
 
 func TestVDIDestroy(t *testing.T) {
 	rpc := &fakeRPC{}
