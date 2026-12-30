@@ -2,6 +2,7 @@ package simulator
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -108,6 +109,11 @@ func (s *Simulator) vmStart(_ string, params []any) (any, error) {
 	if state := vm.str("power_state"); state != "Halted" {
 		return nil, Error{"VM_BAD_POWER_STATE", ref, "halted", strings.ToLower(state)}
 	}
+	if blocked, ok := vm.fields["blocked_operations"].(map[string]any); ok {
+		if reason, ok := blocked["start"].(string); ok {
+			return nil, Error{"OPERATION_BLOCKED", ref, reason}
+		}
+	}
 	vm.fields["power_state"] = "Running"
 	vm.fields["resident_on"] = s.Master.Ref
 	for _, device := range slices.Concat(vm.refs("VBDs"), vm.refs("VIFs")) {
@@ -144,6 +150,28 @@ func (s *Simulator) vmDestroy(_ string, params []any) (any, error) {
 	}
 	if parent, ok := s.objects[vm.str("snapshot_of")]; ok {
 		parent.removeRef("snapshots", ref)
+	}
+	s.remove(ref)
+	return "", nil
+}
+
+// vbdDestroy unplugs a drive from a VM that is not running. The VDI stays.
+func (s *Simulator) vbdDestroy(_ string, params []any) (any, error) {
+	ref, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	vbd, err := s.get("VBD", ref)
+	if err != nil {
+		return nil, err
+	}
+	vm := s.objects[vbd.str("VM")]
+	if vbd.bool("currently_attached") {
+		return nil, Error{"OPERATION_NOT_ALLOWED", fmt.Sprintf("VBD '%s' still attached to '%s'", vbd.str("uuid"), vm.str("uuid"))}
+	}
+	vm.removeRef("VBDs", ref)
+	if vdi, ok := s.objects[vbd.str("VDI")]; ok {
+		vdi.removeRef("VBDs", ref)
 	}
 	s.remove(ref)
 	return "", nil
