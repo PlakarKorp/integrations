@@ -113,14 +113,20 @@ The first usable restore, and the DR one. The VM is created halted.
 
 A running VM is refused.
 
-- requires the import metadata, so kloset v1.2.0-rc.1 or later. Say so in the error
+- the backup must be of this VM: `/.vm-config.json` has its uuid. The import metadata has it too, but
+  neither plakar 1.1.8 nor plaklet 1.1.15 sends it
+- a backup without `/.disks.json` is refused: a missing disk would only show at the end
+- a disk that another VM uses is refused: the two would drift apart
 - before writing: every backup disk has a VM disk on the same `userdevice` and the other way around,
   or we fail, as VMware does
 - stage as in step 2, on the SR of the disk being replaced, then swap the VBDs, copying their settings
   from the live VBD
+- plakar can be killed during the swap. Before it, the old disks go in `other_config` of the VM, which also
+  keeps a second restore out, and `start` and `start_on` are blocked: XAPI refuses even a forced start
 - rollback: any failed swap puts the old VBDs back, then the new VDIs are destroyed
 - `delete_orphan_disks` (default false): destroy the replaced VDIs, only after every disk is swapped.
-  When false, log their uuids
+  When false, log their uuids. Never one that is in use again: XAPI takes a disk off a halted VM
+  without an error when it is destroyed
 - simulator: `VBD.destroy`; one test per point where the swap can fail
 - on the lab: restore a scratch VM, boot it; then kill a restore mid-transfer and mid-swap
 
