@@ -42,6 +42,12 @@ func backup(t *testing.T, record map[string]any) map[string]string {
 		VIFs:      []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: sim.AddNetwork(simulator.Network{NameLabel: "prod"}).Object}},
 		Record:    fields,
 	})
+	return backupVM(t, sim, vm)
+}
+
+// backupVM returns the files of a backup of vm.
+func backupVM(t *testing.T, sim *simulator.Simulator, vm simulator.VMObjects) map[string]string {
+	t.Helper()
 	imp := newImporter(t, sim, vm.UUID)
 	files, err := runImport(imp)
 	require.NoError(t, err)
@@ -133,6 +139,105 @@ func TestSpawnOnTheChosenSR(t *testing.T) {
 	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), map[string]string{"sr_uuid": sr.UUID}))
 
 	require.Len(t, sim.Record(sr.Ref)["VDIs"], 2)
+}
+
+func TestSpawnWithAnotherName(t *testing.T) {
+	sim, _ := drPool(t)
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), map[string]string{"vm_name": `web-01 "rehearsal"`}))
+
+	require.Equal(t, `web-01 "rehearsal"`, sim.Record(sim.Refs("VM")[0])["name_label"])
+}
+
+func TestSpawnAndStart(t *testing.T) {
+	sim, prod := drPool(t)
+	// Neither is on the network at the same time as the restored VM.
+	other := sim.AddNetwork(simulator.Network{NameLabel: "other"})
+	sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: other.Object}}})
+	halted := sim.AddVM(simulator.VM{
+		VIFs:   []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: prod.Object}},
+		Record: map[string]any{"power_state": "Halted"},
+	})
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, backup(t, nil), map[string]string{"start_vm": "true"}))
+
+	started := sim.CallsTo("VM.start")
+	require.Len(t, started, 1)
+	require.NotEqual(t, halted.Ref, started[0][0])
+	require.Equal(t, "Running", sim.Record(started[0][0].(string))["power_state"])
+}
+
+func TestSpawnRefusesToStartWithAMACInUse(t *testing.T) {
+	sim, prod := drPool(t)
+	original := sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{MAC: "AA:BB:CC:DD:EE:FF", Network: prod.Object}}})
+	files := backup(t, nil)
+
+	err := spawnVM(context.Background(), t, sim, files, map[string]string{"start_vm": "true"})
+
+	require.ErrorContains(t, err, `mac aa:bb:cc:dd:ee:ff is in use by a running vm on network "prod"`)
+	require.Empty(t, sim.CallsTo("VDI.create"))
+	require.Equal(t, []string{original.Ref}, sim.Refs("VM"))
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, nil), "halted, they can share a mac")
+}
+
+// NICs with the same MAC on two networks can end up on the same one.
+func TestSpawnRefusesToStartWithAMACTwice(t *testing.T) {
+	source := simulator.New(t)
+	vm := simulator.VM{Disks: []simulator.Disk{{Contents: []byte("root")}}}
+	for _, mac := range []string{"aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF"} {
+		network := source.AddNetwork(simulator.Network{NameLabel: "prod"})
+		vm.VIFs = append(vm.VIFs, simulator.VIF{MAC: mac, Network: network.Object})
+	}
+	files := backupVM(t, source, source.AddVM(vm))
+	sim, _ := drPool(t)
+
+	err := spawnVM(context.Background(), t, sim, files, map[string]string{"start_vm": "true"})
+
+	require.ErrorContains(t, err, "nics 0 and 1 have the same mac on the same network")
+	require.Empty(t, sim.CallsTo("VDI.create"))
+
+	require.NoError(t, spawnVM(context.Background(), t, sim, files, nil), "halted, they can share a mac")
+}
+
+// A VM that is restored stays, whatever happens to its start.
+func TestSpawnKeepsAVMThatDoesNotStart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup   func(*simulator.Simulator, simulator.NetworkObjects)
+		wantErr string
+	}{
+		"start fails": {
+			func(sim *simulator.Simulator, _ simulator.NetworkObjects) {
+				sim.Fail("VM.start", simulator.Always, "HOST_NOT_ENOUGH_FREE_MEMORY")
+			}, "HOST_NOT_ENOUGH_FREE_MEMORY",
+		},
+		"original started meanwhile": {
+			func(sim *simulator.Simulator, prod simulator.NetworkObjects) {
+				sim.Intercept("VM.create", func(params []any, next simulator.Handler) (any, error) {
+					sim.AddVM(simulator.VM{VIFs: []simulator.VIF{{MAC: "aa:bb:cc:dd:ee:ff", Network: prod.Object}}})
+					return next(params)
+				})
+			}, "in use by a running vm",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim, prod := drPool(t)
+			tc.setup(sim, prod)
+
+			err := spawnVM(context.Background(), t, sim, backup(t, nil), map[string]string{"start_vm": "true", "vm_name": "restored"})
+
+			require.ErrorContains(t, err, "restored, but not started")
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Empty(t, sim.CallsTo("VM.destroy"))
+			require.Empty(t, sim.CallsTo("VDI.destroy"))
+			for _, ref := range sim.Refs("VM") {
+				if vm := sim.Record(ref); vm["name_label"] == "restored" {
+					require.Len(t, vm["VBDs"], 2)
+					require.Equal(t, "Halted", vm["power_state"])
+				}
+			}
+		})
+	}
 }
 
 func TestSpawnPrefersTheOriginalNetwork(t *testing.T) {

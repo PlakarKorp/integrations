@@ -53,11 +53,11 @@ func TestParseSpawnOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, instance.SpawnOptions{NICMode: instance.NICModePreserve}, got)
 
-	got, err = instance.ParseSpawnOptions(map[string]string{"sr_uuid": vmUUID, "network_adapter_restore_mode": "remove"})
+	got, err = instance.ParseSpawnOptions(map[string]string{"sr_uuid": vmUUID, "network_adapter_restore_mode": "remove", "vm_name": "web-02", "start_vm": "true"})
 	require.NoError(t, err)
-	assert.Equal(t, instance.SpawnOptions{SRUUID: vmUUID, NICMode: instance.NICModeRemove}, got)
+	assert.Equal(t, instance.SpawnOptions{SRUUID: vmUUID, NICMode: instance.NICModeRemove, VMName: "web-02", StartVM: true}, got)
 
-	for name, value := range map[string]string{"sr_uuid": "Local storage", "network_adapter_restore_mode": "disconnected"} {
+	for name, value := range map[string]string{"sr_uuid": "Local storage", "network_adapter_restore_mode": "disconnected", "start_vm": "maybe"} {
 		_, err = instance.ParseSpawnOptions(map[string]string{name: value})
 		assert.ErrorContains(t, err, name)
 	}

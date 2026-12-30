@@ -57,6 +57,12 @@ func (o objects[R]) GetRecord(ctx context.Context, ref Ref[R]) (R, error) {
 	return record, err
 }
 
+func (o objects[R]) GetAllRecords(ctx context.Context) (map[Ref[R]]R, error) {
+	var records map[Ref[R]]R
+	err := o.rpc.Call(ctx, o.class+".get_all_records", &records)
+	return records, err
+}
+
 func (o objects[R]) GetByUUID(ctx context.Context, uuid string) (Ref[R], error) {
 	var ref Ref[R]
 	err := o.rpc.Call(ctx, o.class+".get_by_uuid", &ref, uuid)

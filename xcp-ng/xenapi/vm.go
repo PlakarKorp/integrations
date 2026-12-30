@@ -101,6 +101,12 @@ func (s VMService) SetBIOSStrings(ctx context.Context, vm VMRef, strings map[str
 	return s.rpc.Call(ctx, "VM.set_bios_strings", nil, vm, strings)
 }
 
+// Start boots a halted VM, on a host XAPI picks.
+func (s VMService) Start(ctx context.Context, vm VMRef) error {
+	const startPaused, force = false, false
+	return s.rpc.Call(ctx, "VM.start", nil, vm, startPaused, force)
+}
+
 // Destroy removes the VM object. Its VDIs are left behind: destroy them
 // separately.
 func (s VMService) Destroy(ctx context.Context, vm VMRef) error {

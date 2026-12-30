@@ -43,6 +43,8 @@ type VIFRecord struct {
 	MTU         xapi.Int64        `json:"MTU"`
 	Network     NetworkRef        `json:"network"`
 	OtherConfig map[string]string `json:"other_config"`
+	// CurrentlyAttached is true while the VM runs.
+	CurrentlyAttached bool `json:"currently_attached"`
 }
 
 func (r *VIFRecord) UnmarshalJSON(b []byte) error {

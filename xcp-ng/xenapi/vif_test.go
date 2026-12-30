@@ -57,6 +57,19 @@ func TestVIFGetRecord(t *testing.T) {
 	require.JSONEq(t, vifRecordJSON, string(vif.Raw))
 }
 
+func TestVIFGetAllRecords(t *testing.T) {
+	rpc := &fakeRPC{result: `{"OpaqueRef:vif-1": {"MAC": "aa:bb:cc:dd:ee:ff", "currently_attached": true}}`}
+
+	vifs, err := xenapi.New(rpc).VIF.GetAllRecords(context.Background())
+	require.NoError(t, err)
+
+	require.Equal(t, "VIF.get_all_records", rpc.method)
+	require.Empty(t, rpc.params)
+	require.Len(t, vifs, 1)
+	require.Equal(t, "aa:bb:cc:dd:ee:ff", vifs["OpaqueRef:vif-1"].MAC)
+	require.True(t, vifs["OpaqueRef:vif-1"].CurrentlyAttached)
+}
+
 func TestNetworkGetRecord(t *testing.T) {
 	rpc := &fakeRPC{result: networkRecordJSON}
 

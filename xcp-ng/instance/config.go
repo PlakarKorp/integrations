@@ -55,13 +55,21 @@ type SpawnOptions struct {
 	// SRUUID is the SR for the disks, the pool's default one if empty.
 	SRUUID  string
 	NICMode NICMode
+	// VMName is the name of the new VM, the original's if empty.
+	VMName string
+	// StartVM starts the VM once it is restored.
+	StartVM bool
 }
 
 // ParseSpawnOptions returns the spawn options from the exporter params.
 func ParseSpawnOptions(params map[string]string) (SpawnOptions, error) {
-	opts := SpawnOptions{SRUUID: params["sr_uuid"], NICMode: NICMode(params[nicModeParam])}
+	opts := SpawnOptions{SRUUID: params["sr_uuid"], NICMode: NICMode(params[nicModeParam]), VMName: params["vm_name"]}
 	if opts.SRUUID != "" && !uuidRe.MatchString(opts.SRUUID) {
 		return SpawnOptions{}, fmt.Errorf("invalid sr_uuid %q", opts.SRUUID)
+	}
+	var err error
+	if opts.StartVM, err = boolParam(params, "start_vm"); err != nil {
+		return SpawnOptions{}, err
 	}
 	switch opts.NICMode {
 	case "":
