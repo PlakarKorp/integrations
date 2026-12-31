@@ -109,6 +109,21 @@ func (s VMService) Start(ctx context.Context, vm VMRef) error {
 	return s.rpc.Call(ctx, "VM.start", nil, vm, startPaused, force)
 }
 
+// CleanShutdown asks the guest to shut down. The task, for the caller to
+// destroy, ends once the VM is halted, and fails if the guest cannot be asked.
+func (s VMService) CleanShutdown(ctx context.Context, vm VMRef) (TaskRef, error) {
+	var ref TaskRef
+	err := s.rpc.Call(ctx, "Async.VM.clean_shutdown", &ref, vm)
+	return ref, err
+}
+
+// HardShutdown is CleanShutdown, but cuts the power instead of asking.
+func (s VMService) HardShutdown(ctx context.Context, vm VMRef) (TaskRef, error) {
+	var ref TaskRef
+	err := s.rpc.Call(ctx, "Async.VM.hard_shutdown", &ref, vm)
+	return ref, err
+}
+
 // Destroy removes the VM object. Its VDIs are left behind: destroy them
 // separately.
 func (s VMService) Destroy(ctx context.Context, vm VMRef) error {

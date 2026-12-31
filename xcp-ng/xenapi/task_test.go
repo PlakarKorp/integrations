@@ -29,6 +29,15 @@ func TestTaskDestroy(t *testing.T) {
 	require.Equal(t, []any{xenapi.TaskRef("OpaqueRef:task-1")}, rpc.params)
 }
 
+func TestTaskCancel(t *testing.T) {
+	rpc := &fakeRPC{}
+
+	require.NoError(t, xenapi.New(rpc).Task.Cancel(context.Background(), "OpaqueRef:task-1"))
+
+	require.Equal(t, "task.cancel", rpc.method)
+	require.Equal(t, []any{xenapi.TaskRef("OpaqueRef:task-1")}, rpc.params)
+}
+
 func TestTaskWait(t *testing.T) {
 	const task = xenapi.TaskRef("OpaqueRef:task-1")
 

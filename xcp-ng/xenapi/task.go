@@ -44,6 +44,11 @@ func (s TaskService) Destroy(ctx context.Context, task TaskRef) error {
 	return s.rpc.Call(ctx, "task.destroy", nil, task)
 }
 
+// Cancel asks XAPI to give up on the task. What it did so far stays done.
+func (s TaskService) Cancel(ctx context.Context, task TaskRef) error {
+	return s.rpc.Call(ctx, "task.cancel", nil, task)
+}
+
 // Wait returns the outcome of the task once it is finished.
 func (s TaskService) Wait(ctx context.Context, task TaskRef) error {
 	for {
