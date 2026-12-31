@@ -134,10 +134,12 @@ A running VM is refused.
 
 ## Step 5: in-place, power and config
 
-- `xapi`: `Async`, which polls the task and cancels it when `ctx` is cancelled
-- option to shut down the VM (default true): `clean_shutdown`, then `hard_shutdown` if it fails.
-  Only after all disks are staged. When false, a running VM fails before any transfer
-- option to start it afterwards; after a rollback, start it again if we stopped it
+- `Async` for the shutdowns: we poll the task, and cancel it when `ctx` is cancelled
+- `shutdown_vm` (default false): `clean_shutdown`, only after all disks are staged. When false, a running
+  VM fails before any transfer
+- a guest that cannot be asked, or is not done after 3 minutes, fails the restore. `force_shutdown` (default
+  false) cuts its power instead
+- `start_vm` (default false) starts it afterwards; after a rollback, start it again if we stopped it
 - firmware mismatch: fail before the shutdown
 - memory, vCPUs, boot order, platform keys, NVRAM and NICs back to their values at backup time, with the
   previous values kept for rollback

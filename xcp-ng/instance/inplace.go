@@ -32,6 +32,9 @@ type inPlace struct {
 	vmUUID   string
 	// deleteOrphans removes the replaced disks after the swap.
 	deleteOrphans bool
+	// shutdown allows shutting the VM down, forceShutdown to cut its power if
+	// the guest does not comply. start starts it once restored.
+	shutdown, forceShutdown, start bool
 
 	restoreSource
 
@@ -41,6 +44,8 @@ type inPlace struct {
 	staging map[xenapi.SRRef]*Staging
 
 	blocked []string // the operations we blocked
+	// stopping is set once we asked the VM to shut down.
+	stopping bool
 	// keep is set once the VM may use the new disks.
 	keep bool
 }
@@ -74,10 +79,15 @@ func (p *inPlace) run(ctx context.Context, records <-chan *integration.Record, r
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// From here on, stopping half way is worse than finishing.
-	ctx = context.WithoutCancel(ctx)
 	if err := p.swap(ctx); err != nil {
 		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+	if p.start {
+		if err := p.startVM(ctx); err != nil {
+			// The old disks may be the way out, so they stay.
+			return fmt.Errorf("the vm is restored, but not started: %w; the replaced disks are still there: %s", err, p.oldDisks())
+		}
 	}
 	return p.dropOldDisks(ctx)
 }
@@ -113,8 +123,17 @@ func (p *inPlace) check(ctx context.Context) error {
 	if !record.IsRegularVM() {
 		problems = append(problems, errors.New("the target is a template, a snapshot or a control domain"))
 	}
-	if err := checkHalted(record); err != nil {
-		problems = append(problems, err)
+	running := record.PowerState == xenapi.PowerStateRunning
+	if !running || !p.shutdown {
+		if err := checkHalted(record); err != nil {
+			if running {
+				err = fmt.Errorf("%w, or set %s=true", err, shutdownParam)
+			}
+			problems = append(problems, err)
+		}
+	}
+	if reason, ok := record.BlockedOperations["start"]; ok && (p.start || running && p.shutdown) {
+		problems = append(problems, fmt.Errorf("the vm could not be started again, its blocked_operations has start: %s", reason))
 	}
 	if disks, ok := record.OtherConfig[OldDisksKey]; ok {
 		problems = append(problems, fmt.Errorf("another restore is swapping the disks of the vm, or was cut off: its disks before that were %s, see %s in its other_config", disks, OldDisksKey))
@@ -223,9 +242,12 @@ func (p *inPlace) writeDisk(ctx context.Context, slot string, d *restoreDisk, r 
 	return err
 }
 
-// swap puts the new disks in the slots of the old ones, or all the old ones
-// back on error.
-func (p *inPlace) swap(ctx context.Context) error {
+// swap puts the new disks in the slots of the old ones, once the VM is halted.
+// On error it puts all the old ones back, and starts the VM again if it shut
+// it down.
+func (p *inPlace) swap(cancellable context.Context) error {
+	// Stopping half way is worse than finishing.
+	ctx := context.WithoutCancel(cancellable)
 	log.Printf("xcp-ng: swapping the disks of vm %s, the old ones are %s", p.vmUUID, p.oldDisks())
 	if err := p.api.VM.AddToOtherConfig(ctx, p.vm, OldDisksKey, p.oldDisks()); err != nil {
 		if xapi.IsCode(err, "MAP_DUPLICATE_KEY") {
@@ -234,6 +256,12 @@ func (p *inPlace) swap(ctx context.Context) error {
 		return p.release(ctx, fmt.Errorf("record the old disks: %w", err))
 	}
 	if err := p.blockStart(ctx); err != nil {
+		return p.release(ctx, err)
+	}
+	if err := p.shutDown(cancellable); err != nil {
+		return p.release(ctx, err)
+	}
+	if err := p.checkUnchanged(ctx); err != nil {
 		return p.release(ctx, err)
 	}
 	for _, slot := range sortedSlots(p.old) {
@@ -256,8 +284,7 @@ func (p *inPlace) swap(ctx context.Context) error {
 	return nil
 }
 
-// blockStart keeps the VM off, then checks nobody started it or changed its
-// disks during the transfer.
+// blockStart keeps the VM off, once it is.
 func (p *inPlace) blockStart(ctx context.Context) error {
 	record, err := p.api.VM.GetRecord(ctx, p.vm)
 	if err != nil {
@@ -273,8 +300,14 @@ func (p *inPlace) blockStart(ctx context.Context) error {
 			return fmt.Errorf("block the start of the vm: %w", err)
 		}
 	}
+	return nil
+}
 
-	if record, err = p.api.VM.GetRecord(ctx, p.vm); err != nil {
+// checkUnchanged checks nobody started the VM or changed its disks during the
+// transfer.
+func (p *inPlace) checkUnchanged(ctx context.Context) error {
+	record, err := p.api.VM.GetRecord(ctx, p.vm)
+	if err != nil {
 		return fmt.Errorf("get vm: %w", err)
 	}
 	if err := checkHalted(record); err != nil {
@@ -294,7 +327,8 @@ func (p *inPlace) blockStart(ctx context.Context) error {
 	return nil
 }
 
-// release lets the VM start again, and returns err with what went wrong.
+// release lets the VM start again, and does so if it failed with err after we
+// shut it down. It returns err with what went wrong.
 func (p *inPlace) release(ctx context.Context, err error) error {
 	errs := []error{}
 	if err != nil {
@@ -307,6 +341,11 @@ func (p *inPlace) release(ctx context.Context, err error) error {
 	}
 	if err := retry(func() error { return p.api.VM.RemoveFromOtherConfig(ctx, p.vm, OldDisksKey) }); err != nil {
 		errs = append(errs, fmt.Errorf("remove %s from its other_config: %w", OldDisksKey, err))
+	}
+	if err != nil && p.stopping {
+		if err := p.startVM(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("start the vm again: %w", err))
+		}
 	}
 	return joinLine(errs)
 }

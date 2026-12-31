@@ -46,6 +46,8 @@ const (
 	mappingParam  = "network_mapping"
 	recoveryParam = "network_recovery_uuid"
 	orphansParam  = "delete_orphan_disks"
+	shutdownParam = "shutdown_vm"
+	forceParam    = "force_shutdown"
 )
 
 // NICMode says what a restore does with the NICs of the VM.
@@ -85,13 +87,12 @@ var (
 	spawnParams = map[string]string{
 		"sr_uuid":     "",
 		"vm_name":     "",
-		"start_vm":    "false",
 		nicModeParam:  string(NICModePreserve),
 		macParam:      "true",
 		mappingParam:  "",
 		recoveryParam: "",
 	}
-	inPlaceParams = map[string]string{orphansParam: "false"}
+	inPlaceParams = map[string]string{orphansParam: "false", shutdownParam: "false", forceParam: "false"}
 )
 
 // validateRestoreParams refuses the params that the restore would ignore: those

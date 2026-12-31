@@ -271,52 +271,60 @@ func TestInPlaceNoticesOtherDisks(t *testing.T) {
 var swapCalls = []string{
 	"VM.get_record", "VBD.get_record", "VDI.get_record", "VDI.get_VBDs", "VBD.destroy", "VBD.create", "VDI.destroy",
 	"VM.add_to_other_config", "VM.remove_from_other_config", "VM.add_to_blocked_operations", "VM.remove_from_blocked_operations",
+	"VM.clean_shutdown", "VM.start", "task.get_record",
 }
 
 // Whichever call fails, and whether or not it did its work, the VM has all of
-// its old disks or all of the new ones.
+// its old disks or all of the new ones, and runs again unless it is restored.
 func TestInPlaceNeverMixesDisks(t *testing.T) {
-	for _, done := range []bool{false, true} {
-		failed := true
-		for n := 0; failed; n++ {
-			t.Run(fmt.Sprintf("call %d, done %t", n, done), func(t *testing.T) {
-				sim, vm, files := liveVM(t)
-				var mu sync.Mutex
-				swapping, seen := false, 0
-				var method string
-				for _, name := range swapCalls {
-					sim.Intercept(name, func(params []any, next simulator.Handler) (any, error) {
-						mu.Lock()
-						swapping = swapping || name == "VM.add_to_other_config"
-						fail := swapping && seen == n
-						if swapping {
-							seen++
-						}
-						if fail {
-							method = name
-						}
-						mu.Unlock()
-						if !fail {
-							return next(params)
-						}
-						if done {
-							_, _ = next(params)
-						}
-						return nil, errors.New("boom")
-					})
-				}
+	for _, state := range []string{"halted", "running"} {
+		for _, done := range []bool{false, true} {
+			failed := true
+			for n := 0; failed; n++ {
+				t.Run(fmt.Sprintf("%s, call %d, done %t", state, n, done), func(t *testing.T) {
+					sim, vm, files := liveVM(t)
+					if state == "running" {
+						boot(sim, vm)
+					}
+					var mu sync.Mutex
+					swapping, seen := false, 0
+					var method string
+					for _, name := range swapCalls {
+						sim.Intercept(name, func(params []any, next simulator.Handler) (any, error) {
+							mu.Lock()
+							swapping = swapping || name == "VM.add_to_other_config"
+							fail := swapping && seen == n
+							if swapping {
+								seen++
+							}
+							if fail {
+								method = name
+							}
+							mu.Unlock()
+							if !fail {
+								return next(params)
+							}
+							if done {
+								_, _ = next(params)
+							}
+							return nil, errors.New("boom")
+						})
+					}
 
-				err := restoreTo(context.Background(), t, sim, vm.UUID, files, nil)
+					err := restoreTo(context.Background(), t, sim, vm.UUID, files, map[string]string{"shutdown_vm": "true"})
 
-				failed = method != ""
-				if err != nil {
-					require.ErrorContains(t, err, "boom", method)
-					requireUntouched(t, sim, vm)
-					return
-				}
-				require.Equal(t, backedUp, contents(sim, vm), method)
-				requireReleased(t, sim, vm)
-			})
+					failed = method != ""
+					if err != nil {
+						require.ErrorContains(t, err, "boom", method)
+						requireUntouched(t, sim, vm)
+						require.Equal(t, state, strings.ToLower(sim.Record(vm.Ref)["power_state"].(string)), method)
+						return
+					}
+					require.Equal(t, backedUp, contents(sim, vm), method)
+					require.Equal(t, "Halted", sim.Record(vm.Ref)["power_state"], method)
+					requireReleased(t, sim, vm)
+				})
+			}
 		}
 	}
 }

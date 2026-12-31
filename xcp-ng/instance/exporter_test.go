@@ -36,9 +36,10 @@ func TestNewExporterLogsInAndCloseLogsOut(t *testing.T) {
 func TestNewExporterRejectsBadConfig(t *testing.T) {
 	sim := simulator.New(t)
 	for name, mutate := range map[string]func(map[string]string){
-		"bad credentials": func(p map[string]string) { p["xapi_password"] = "wrong" },
-		"bad location":    func(p map[string]string) { p["location"] = "xcp-ng-instance://not-a-uuid" },
-		"no url":          func(p map[string]string) { delete(p, "xapi_url") },
+		"bad credentials":        func(p map[string]string) { p["xapi_password"] = "wrong" },
+		"bad location":           func(p map[string]string) { p["location"] = "xcp-ng-instance://not-a-uuid" },
+		"no url":                 func(p map[string]string) { delete(p, "xapi_url") },
+		"force without shutdown": func(p map[string]string) { p["force_shutdown"] = "true" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := params(sim, vmUUID, simulator.Password)
@@ -55,12 +56,13 @@ func TestNewExporterRefusesParamsItWouldIgnore(t *testing.T) {
 	for _, tc := range []struct{ location, name, value, dflt string }{
 		{inPlace, "sr_uuid", uuid, ""},
 		{inPlace, "vm_name", "copy", ""},
-		{inPlace, "start_vm", "true", "false"},
 		{inPlace, "network_adapter_restore_mode", "remove", "preserve"},
 		{inPlace, "restore_mac_address", "false", "true"},
 		{inPlace, "network_mapping", "lan=" + uuid, ""},
 		{inPlace, "network_recovery_uuid", uuid, ""},
 		{spawn, "delete_orphan_disks", "true", "false"},
+		{spawn, "shutdown_vm", "true", "false"},
+		{spawn, "force_shutdown", "true", "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
