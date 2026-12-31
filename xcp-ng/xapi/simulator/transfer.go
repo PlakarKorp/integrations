@@ -232,12 +232,12 @@ func (s *Simulator) redirectFor(r *http.Request, srRef string) string {
 }
 
 // finishTask marks the task failed with desc, or successful without one. A
-// task that is gone is ignored.
+// task that is gone or cancelled is ignored.
 func (s *Simulator) finishTask(ref string, desc ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	task, err := s.get("task", ref)
-	if err != nil {
+	if err != nil || task.str("status") != "pending" {
 		return
 	}
 	task.fields["status"] = "success"
