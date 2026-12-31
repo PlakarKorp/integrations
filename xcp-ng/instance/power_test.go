@@ -206,17 +206,22 @@ func TestInPlaceGoesOnWaitingAfterAFailedPoll(t *testing.T) {
 	require.Equal(t, "Halted", powerState(sim, vm))
 }
 
+// A guest that was asked to shut down does, even if XAPI gave up on the task.
 func TestInPlaceCancelledDuringTheShutdown(t *testing.T) {
 	sim, vm, files := runningVM(t)
 	ctx, cancel := context.WithCancel(context.Background())
+	halted := make(chan struct{})
 	sim.Intercept("VM.clean_shutdown", func(params []any, next simulator.Handler) (any, error) {
-		defer cancel()
+		defer close(halted)
+		cancel()
+		time.Sleep(100 * time.Millisecond)
 		return next(params)
 	})
 
 	err := restoreTo(ctx, t, sim, vm.UUID, files, map[string]string{"shutdown_vm": "true", "force_shutdown": "true"})
 
 	require.ErrorIs(t, err, context.Canceled)
+	<-halted
 	require.Empty(t, sim.CallsTo("VM.hard_shutdown"))
 	require.Equal(t, "Running", powerState(sim, vm))
 	requireUntouched(t, sim, vm)

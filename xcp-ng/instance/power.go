@@ -24,10 +24,12 @@ func (p *inPlace) shutDown(ctx context.Context) error {
 	}
 	log.Printf("xcp-ng: shutting down vm %s", p.vmUUID)
 	p.stopping = true
-	err = p.runShutdown(ctx, p.api.VM.CleanShutdown)
+	// There is no way back for a guest that was asked: when cancelled, wait
+	// until it is down all the same, for the VM to be started again.
+	err = p.runShutdown(context.WithoutCancel(ctx), p.api.VM.CleanShutdown)
 	if err != nil && p.forceShutdown && ctx.Err() == nil {
 		log.Printf("xcp-ng: vm %s does not shut down, cutting its power: %v", p.vmUUID, err)
-		err = p.runShutdown(ctx, p.api.VM.HardShutdown)
+		err = p.runShutdown(context.WithoutCancel(ctx), p.api.VM.HardShutdown)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -51,7 +53,6 @@ func (p *inPlace) runShutdown(ctx context.Context, call func(context.Context, xe
 	// Giving up on one failed poll would leave a guest that is shutting down.
 	err = retry(func() error { return p.api.Task.Wait(waitCtx, task) })
 
-	ctx = context.WithoutCancel(ctx)
 	if waitCtx.Err() != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("not halted after %s, but it may still get there: start it by hand then", shutdownTimeout)
