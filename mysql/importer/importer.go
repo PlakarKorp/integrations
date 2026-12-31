@@ -41,6 +41,11 @@ type Importer struct {
 // New parses the common importer options from config and returns a base Importer.
 // The caller is responsible for setting Conn.ClientBin and Conn.DumpBin before use.
 func New(proto string, conn mysqlconn.ConnConfig, config map[string]string) (*Importer, error) {
+	if err := conn.ValidateSSLMode(); err != nil {
+		conn.Cleanup()
+		return nil, err
+	}
+
 	boolOpt := func(key string, def bool) (bool, error) {
 		v, ok := config[key]
 		if !ok || v == "" {

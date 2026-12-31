@@ -16,22 +16,32 @@ import (
 )
 
 type Exporter struct {
-	proto          string // registered protocol, e.g. "mysql" or "mysql+mariadb"
-	conn           mysqlconn.ConnConfig
-	database       string // target database; inferred from filename if empty
-	createDB       bool
-	force          bool
-	expectedFlavor string // "mysql" or "mariadb"
+	proto    string // registered protocol, e.g. "mysql" or "mysql+mariadb"
+	conn     mysqlconn.ConnConfig
+	database string // target database; inferred from filename if empty
+	createDB bool
+	force    bool
 }
 
 // New constructs an Exporter. conn.ClientBin must be set by the caller.
 // flavor is verified against the live server at the start of Export.
 func New(proto string, conn mysqlconn.ConnConfig, config map[string]string, flavor string) (*Exporter, error) {
+	if conn.ExpectedFlavor != "" && flavor != "" && conn.ExpectedFlavor != flavor {
+		conn.Cleanup()
+		return nil, fmt.Errorf("conflicting database flavors %q and %q", conn.ExpectedFlavor, flavor)
+	}
+	if flavor != "" {
+		conn.ExpectedFlavor = flavor
+	}
+	if err := conn.ValidateSSLMode(); err != nil {
+		conn.Cleanup()
+		return nil, err
+	}
+
 	exp := &Exporter{
-		proto:          proto,
-		conn:           conn,
-		database:       mysqlconn.DatabaseFromConfig(config),
-		expectedFlavor: flavor,
+		proto:    proto,
+		conn:     conn,
+		database: mysqlconn.DatabaseFromConfig(config),
 	}
 	var err error
 	if exp.createDB, err = strconv.ParseBool(config["create_db"]); err != nil && config["create_db"] != "" {
@@ -65,7 +75,7 @@ func (e *Exporter) Close(_ context.Context) error {
 
 func (e *Exporter) Export(ctx context.Context, _ map[string]string, records <-chan *integration.Record, results chan<- *integration.Result) error {
 	defer close(results)
-	if err := e.conn.CheckFlavor(ctx, e.expectedFlavor); err != nil {
+	if err := e.conn.CheckFlavor(ctx, e.conn.ExpectedFlavor); err != nil {
 		return err
 	}
 	for {

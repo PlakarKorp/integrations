@@ -26,7 +26,7 @@ type ConnConfig struct {
 	Username string
 	Password string
 	// SSLMode controls the client TLS policy.
-	// Accepted values: disabled, preferred, required, verify_ca, verify_identity.
+	// MariaDB supports disabled, preferred and verify_identity with a CA.
 	SSLMode string
 	SSLCert string
 	SSLKey  string
@@ -123,15 +123,9 @@ func ParseConnConfig(proxy bool, config map[string]string) (ConnConfig, error) {
 	if v := config["password"]; v != "" {
 		cc.Password = v
 	}
-	if v := config["ssl_mode"]; v != "" {
-		valid := map[string]bool{
-			"disabled": true, "preferred": true, "required": true,
-			"verify_ca": true, "verify_identity": true,
-		}
-		if !valid[strings.ToLower(v)] {
-			return cc, fmt.Errorf("invalid ssl_mode %q: must be one of disabled, preferred, required, verify_ca, verify_identity", v)
-		}
-		cc.SSLMode = v
+	cc.SSLMode = config["ssl_mode"]
+	if err := cc.ValidateSSLMode(); err != nil {
+		return cc, err
 	}
 	for _, p := range []sslFileParam{
 		{"ssl_cert", "ssl_cert_data", &cc.SSLCert},
@@ -277,6 +271,32 @@ func DatabaseFromConfig(config map[string]string) string {
 	return ""
 }
 
+// ValidateSSLMode checks the generic mode and any restrictions for ExpectedFlavor.
+func (cc *ConnConfig) ValidateSSLMode() error {
+	maria := cc.ExpectedFlavor == "mariadb"
+	switch strings.ToLower(cc.SSLMode) {
+	case "", "disabled", "preferred":
+	case "verify_identity":
+		if maria && cc.SSLCA == "" {
+			return fmt.Errorf("ssl_mode %q for MariaDB requires ssl_ca or ssl_ca_data", cc.SSLMode)
+		}
+	case "required":
+		if maria {
+			return fmt.Errorf("ssl_mode %q is not supported for MariaDB: use verify_identity with ssl_ca or ssl_ca_data to require TLS", cc.SSLMode)
+		}
+	case "verify_ca":
+		if maria {
+			return fmt.Errorf("ssl_mode %q is not supported for MariaDB: clients also verify the server hostname; use verify_identity with ssl_ca or ssl_ca_data", cc.SSLMode)
+		}
+	default:
+		if maria {
+			return fmt.Errorf("invalid ssl_mode %q for MariaDB: must be one of disabled, preferred, verify_identity", cc.SSLMode)
+		}
+		return fmt.Errorf("invalid ssl_mode %q: must be one of disabled, preferred, required, verify_ca, verify_identity", cc.SSLMode)
+	}
+	return nil
+}
+
 // Args returns the connection flags common to all CLI tools (host, port, user, SSL).
 // The password is excluded; use PasswordFileArg instead.
 func (cc *ConnConfig) Args() []string {
@@ -284,7 +304,7 @@ func (cc *ConnConfig) Args() []string {
 	if cc.Username != "" {
 		args = append(args, "-u", cc.Username)
 	}
-	if cc.SSLMode != "" {
+	if cc.ExpectedFlavor != "mariadb" && cc.SSLMode != "" {
 		args = append(args, "--ssl-mode="+cc.SSLMode)
 	}
 	if cc.SSLCert != "" {
@@ -295,6 +315,17 @@ func (cc *ConnConfig) Args() []string {
 	}
 	if cc.SSLCA != "" {
 		args = append(args, "--ssl-ca="+cc.SSLCA)
+	}
+	if cc.ExpectedFlavor == "mariadb" {
+		// Certificate options implicitly enable SSL, so the mode must come last.
+		switch strings.ToLower(cc.SSLMode) {
+		case "disabled":
+			args = append(args, "--skip-ssl")
+		case "preferred":
+			args = append(args, "--ssl", "--skip-ssl-verify-server-cert")
+		case "verify_identity":
+			args = append(args, "--ssl", "--ssl-verify-server-cert")
+		}
 	}
 	return args
 }
@@ -417,6 +448,16 @@ func sslModeToTLS(mode string) string {
 // string; MySQL never does. Returns a clear, actionable error on mismatch so
 // the user knows which protocol to use instead of getting a cryptic dump error.
 func (cc *ConnConfig) CheckFlavor(ctx context.Context, expectedFlavor string) error {
+	if cc.ExpectedFlavor == "" && expectedFlavor != "" {
+		conn := *cc
+		conn.ExpectedFlavor = expectedFlavor
+		cc = &conn
+	} else if expectedFlavor != "" && cc.ExpectedFlavor != expectedFlavor {
+		return fmt.Errorf("conflicting database flavors %q and %q", cc.ExpectedFlavor, expectedFlavor)
+	}
+	if err := cc.ValidateSSLMode(); err != nil {
+		return err
+	}
 	pwArg, cleanup, err := cc.PasswordFileArg()
 	if err != nil {
 		return err
@@ -431,7 +472,7 @@ func (cc *ConnConfig) CheckFlavor(ctx context.Context, expectedFlavor string) er
 	}
 	version := strings.TrimSpace(string(out))
 	isMariaDB := strings.Contains(version, "MariaDB")
-	switch expectedFlavor {
+	switch cc.ExpectedFlavor {
 	case "mariadb":
 		if !isMariaDB {
 			return fmt.Errorf("server version %q is MySQL, not MariaDB: use mysql:// instead of mysql+mariadb://", version)
@@ -446,6 +487,9 @@ func (cc *ConnConfig) CheckFlavor(ctx context.Context, expectedFlavor string) er
 
 // Ping checks connectivity and, when ExpectedFlavor is set, rejects a server of the wrong type.
 func (cc *ConnConfig) Ping(ctx context.Context) error {
+	if err := cc.ValidateSSLMode(); err != nil {
+		return err
+	}
 	pwArg, cleanup, err := cc.PasswordFileArg()
 	if err != nil {
 		return err
