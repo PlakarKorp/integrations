@@ -58,8 +58,8 @@ func NewStaging(ctx context.Context, api *xenapi.Client, xfer *transfer.HTTP, sr
 // Write creates a disk of size bytes and fills it from r, which must hold
 // exactly as many.
 func (s *Staging) Write(ctx context.Context, name string, size int64, r io.Reader) (xenapi.VDIRef, error) {
-	// A raw import writes the zeros too, so a thin SR needs the room as well.
-	// It would otherwise fill up, under the VMs already on it.
+	// Even a thin SR needs room for the whole disk: how much of it is zeros is
+	// not known yet, and the SR would fill up under the VMs already on it.
 	free, err := s.api.SR.FreeSpace(ctx, s.sr)
 	if err != nil {
 		return "", fmt.Errorf("get free space of sr %s: %w", s.srUUID, err)

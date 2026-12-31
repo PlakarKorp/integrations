@@ -21,7 +21,8 @@ const (
 	abortTimeout = 10 * time.Second
 )
 
-// ImportRawVDI writes the size bytes of r to the VDI, from its start. It
+// ImportRawVDI writes the size bytes of r to the VDI, from its start. The VDI
+// must be new: blocks of zeros are left out where the SR allows it. It
 // fails with ErrSizeMismatch if r holds more or less, or more than the VDI
 // can take. After an error the contents of the VDI are undefined. r is not
 // read any more once ImportRawVDI has returned.
@@ -44,6 +45,10 @@ func (h *HTTP) importRawVDI(ctx context.Context, vdi xenapi.VDIRecord, size int6
 	if err != nil {
 		return err
 	}
+	sr, err := h.api.SR.GetRecord(ctx, vdi.SR)
+	if err != nil {
+		return fmt.Errorf("get sr: %w", err)
+	}
 	task, err := h.api.Task.Create(ctx, "import_raw_vdi")
 	if err != nil {
 		return err
@@ -63,9 +68,14 @@ func (h *HTTP) importRawVDI(ctx context.Context, vdi xenapi.VDIRecord, size int6
 	}()
 
 	body := &uploadBody{r: r, remaining: size}
-	putErr := h.put(ctx, host, "import_raw_vdi", url.Values{
-		"vdi": {vdi.UUID}, "format": {"raw"}, "task_id": {string(task)},
-	}, size, body)
+	query := url.Values{"vdi": {vdi.UUID}, "format": {"raw"}, "task_id": {string(task)}}
+	var putErr error
+	if zeroedSRs[sr.Type] && size%sectorSize == 0 {
+		query.Set("chunked", "true")
+		putErr = h.put(ctx, host, "import_raw_vdi", query, -1, newSparseReader(body))
+	} else {
+		putErr = h.put(ctx, host, "import_raw_vdi", query, size, body)
+	}
 	readErr := body.stop()
 
 	switch {
@@ -126,7 +136,8 @@ func (h *HTTP) hostOf(ctx context.Context, sr xenapi.SRRef) (string, error) {
 }
 
 // put sends body to the transfer handler on host, "" being the pool master,
-// and returns once the host has closed the connection after a 200.
+// and returns once the host has closed the connection after a 200. A size of
+// -1 sends no length: the body must tell its own end.
 func (h *HTTP) put(ctx context.Context, host, path string, query url.Values, size int64, body io.Reader) error {
 	var u *url.URL
 	var err error
@@ -142,8 +153,11 @@ func (h *HTTP) put(ctx context.Context, host, path string, query url.Values, siz
 	if err != nil {
 		return redact(err)
 	}
-	// XAPI refuses a chunked body.
+	// XAPI refuses a chunked transfer encoding, Go's default without a length.
 	req.ContentLength = size
+	if size < 0 {
+		req.TransferEncoding = []string{"identity"}
+	}
 	resp, err := h.upload.Do(req)
 	if err != nil {
 		return redact(err)

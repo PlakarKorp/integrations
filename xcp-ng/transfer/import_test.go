@@ -243,3 +243,81 @@ func TestImportRawVDIKeepsSessionOutOfErrors(t *testing.T) {
 	require.NotEmpty(t, session)
 	require.NotContains(t, err.Error(), session)
 }
+
+// sparseDisk is a disk with zeros at its start, between data and at its end,
+// and data on both sides of a block border.
+func sparseDisk(block int) (disk []byte, data int) {
+	disk = make([]byte, 6*block+512)
+	_, _ = rand.Read(disk[2*block-512 : 2*block+512])
+	disk[4*block] = 1
+	return disk, 3 * block
+}
+
+func TestImportRawVDILeavesOutZeros(t *testing.T) {
+	const block = 2 << 20
+	disk, data := sparseDisk(block)
+	random := make([]byte, 2*block+512)
+	_, _ = rand.Read(random)
+
+	for name, tc := range map[string]struct {
+		srType string
+		disk   []byte
+		used   int
+	}{
+		"zeros here and there":    {"ext", disk, data},
+		"nothing but zeros":       {"nfs", make([]byte, 3*block), 0},
+		"no zeros":                {"smb", random, len(random)},
+		"sr that may not be zero": {"lvm", disk, len(disk)},
+		"unknown sr":              {"some-san", disk, len(disk)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim := simulator.New(t)
+			h, vdi := newDisk(t, sim, sim.AddSR(simulator.SR{Type: tc.srType}), int64(len(tc.disk)))
+
+			require.NoError(t, h.ImportRawVDI(context.Background(), vdi, int64(len(tc.disk)), iotest.HalfReader(bytes.NewReader(tc.disk))))
+
+			got := make([]byte, len(tc.disk))
+			copy(got, sim.Contents(string(vdi)))
+			require.True(t, bytes.Equal(tc.disk, got))
+			require.EqualValues(t, tc.used, sim.Record(string(vdi))["physical_utilisation"])
+			require.Empty(t, sim.Refs("task"))
+		})
+	}
+}
+
+// What was sent so far is a valid start of the disk: only its missing end
+// tells XAPI that it was cut short.
+func TestImportRawVDIFailsASparseUploadCutShort(t *testing.T) {
+	const size = 6 << 20
+	broken := errors.New("store went away")
+	zeros := func(n int64) io.Reader { return io.LimitReader(zeroReader{}, n) }
+	for name, tc := range map[string]struct {
+		disk    io.Reader
+		wantErr error
+	}{
+		"in the zeros":     {zeros(size - 512), transfer.ErrSizeMismatch},
+		"at a block":       {zeros(4 << 20), transfer.ErrSizeMismatch},
+		"too long":         {zeros(size + 512), transfer.ErrSizeMismatch},
+		"source fails":     {io.MultiReader(zeros(4<<20), iotest.ErrReader(broken)), broken},
+		"cut at a block":   {io.MultiReader(zeros(4<<20), iotest.ErrReader(io.ErrUnexpectedEOF)), io.ErrUnexpectedEOF},
+		"cut in a block":   {io.MultiReader(zeros(3<<20), iotest.ErrReader(io.ErrUnexpectedEOF)), io.ErrUnexpectedEOF},
+		"fails at its end": {io.MultiReader(zeros(size), iotest.ErrReader(broken)), broken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim := simulator.New(t)
+			h, vdi := newDisk(t, sim, sim.LocalSR, size)
+
+			err := h.ImportRawVDI(context.Background(), vdi, size, tc.disk)
+
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Empty(t, sim.Refs("task"))
+		})
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}

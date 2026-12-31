@@ -158,8 +158,10 @@ A second XCP-ng 8.3 host is installed, with its own pool. It covers both cases, 
 
 ## Open questions
 
-- Restored disks lose thin provisioning. Good enough for the alpha? Uploading `format=vhd` without the
-  empty blocks would fix it, and send less, but we would have to write the VHD ourselves.
+- Zeros are left out with `import_raw_vdi?chunked=true` on `ext`, `nfs` and `smb`. The 20 GiB disk of `debian-1`
+  takes 3.4 GiB. Only `ext` was tried. XAPI has its own list of SRs with disks that are not zeroed
+  (`must_write_zeroes_into_new_vdi`): some LVM setups are on it, and `iscsi` and `hba` are not, without a word on
+  whether they are safe. Other types can be added once someone has checked them
 - Does `clean_shutdown` work on a VM without guest tools? The lab VM reports none, yet XAPI allows it.
 - vTPM: we do not back it up. Refuse to spawn such a VM, or warn?
 - Least privilege: `import_raw_vdi` needs the `vm-admin` role, more than the `backup-operator` the
