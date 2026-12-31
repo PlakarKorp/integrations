@@ -29,6 +29,29 @@ func TestTaskDestroy(t *testing.T) {
 	require.Equal(t, []any{xenapi.TaskRef("OpaqueRef:task-1")}, rpc.params)
 }
 
+func TestTaskCancel(t *testing.T) {
+	rpc := &fakeRPC{}
+
+	require.NoError(t, xenapi.New(rpc).Task.Cancel(context.Background(), "OpaqueRef:task-1"))
+
+	require.Equal(t, "task.cancel", rpc.method)
+	require.Equal(t, []any{xenapi.TaskRef("OpaqueRef:task-1")}, rpc.params)
+}
+
+func TestTaskWait(t *testing.T) {
+	const task = xenapi.TaskRef("OpaqueRef:task-1")
+
+	require.NoError(t, xenapi.New(&fakeRPC{result: `{"status": "success"}`}).Task.Wait(context.Background(), task))
+
+	err := xenapi.New(&fakeRPC{result: `{"status": "failure", "error_info": ["VM_LACKS_FEATURE", "vm"]}`}).Task.Wait(context.Background(), task)
+	require.True(t, xapi.IsCode(err, "VM_LACKS_FEATURE"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = xenapi.New(&fakeRPC{result: `{"status": "pending"}`}).Task.Wait(ctx, task)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestTaskOutcome(t *testing.T) {
 	for name, tc := range map[string]struct {
 		record   string

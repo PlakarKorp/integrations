@@ -182,6 +182,22 @@ func TestVMStart(t *testing.T) {
 	require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1"), false, false}, rpc.params)
 }
 
+func TestVMShutdown(t *testing.T) {
+	ctx := context.Background()
+	rpc := &fakeRPC{result: `"OpaqueRef:task-1"`}
+	vms := xenapi.New(rpc).VM
+	for method, call := range map[string]func(context.Context, xenapi.VMRef) (xenapi.TaskRef, error){
+		"Async.VM.clean_shutdown": vms.CleanShutdown,
+		"Async.VM.hard_shutdown":  vms.HardShutdown,
+	} {
+		task, err := call(ctx, "OpaqueRef:vm-1")
+		require.NoError(t, err)
+		require.Equal(t, xenapi.TaskRef("OpaqueRef:task-1"), task)
+		require.Equal(t, method, rpc.method)
+		require.Equal(t, []any{xenapi.VMRef("OpaqueRef:vm-1")}, rpc.params)
+	}
+}
+
 func TestVMDestroy(t *testing.T) {
 	rpc := &fakeRPC{}
 
