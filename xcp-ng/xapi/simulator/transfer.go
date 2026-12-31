@@ -3,6 +3,7 @@ package simulator
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
 	"io"
@@ -13,6 +14,9 @@ import (
 	"strconv"
 	"time"
 )
+
+// sectorSize is what offsets and lengths of chunks must be a multiple of.
+const sectorSize = 512
 
 // HTTPInterceptor wraps a transfer handler. It may answer itself, e.g. with
 // an error or a body cut short, or call next.ServeHTTP for the simulator's
@@ -127,6 +131,11 @@ func (s *Simulator) importRawVDI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if q.Has("chunked") {
+		s.importChunks(w, ref, vdi, size, task)
+		return
+	}
+
 	rc := http.NewResponseController(w)
 	_ = rc.EnableFullDuplex() // to read the body after answering
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -138,14 +147,67 @@ func (s *Simulator) importRawVDI(w http.ResponseWriter, r *http.Request) {
 		s.finishTask(task, "VDI_IO_ERROR", "Device I/O errors")
 		return
 	}
+	s.finishImport(task, ref, vdi, contents, int64(len(contents)))
+}
+
+// importChunks writes a body of chunks to the VDI: offset uint64 and length
+// uint32, little endian, then the data, until a header of zeros. What no chunk
+// covers is left as it is. XAPI reads the connection until that last header,
+// whatever the request says about its length, so this does too.
+func (s *Simulator) importChunks(w http.ResponseWriter, ref string, vdi *object, size int64, task string) {
+	conn, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		s.finishTask(task, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n")
+
 	s.mu.Lock()
-	if s.objects[ref] != vdi {
-		s.mu.Unlock()
+	contents := slices.Clone(vdi.contents)
+	s.mu.Unlock()
+	var written int64
+	for {
+		var header struct {
+			Offset uint64
+			Length uint32
+		}
+		if err := binary.Read(rw, binary.LittleEndian, &header); err != nil {
+			break
+		}
+		if header.Offset == 0 && header.Length == 0 {
+			s.finishImport(task, ref, vdi, contents, written)
+			return
+		}
+		end := header.Offset + uint64(header.Length)
+		if header.Offset%sectorSize != 0 || header.Length%sectorSize != 0 || end > uint64(size) {
+			break
+		}
+		if grow := int(end) - len(contents); grow > 0 {
+			contents = append(contents, make([]byte, grow)...)
+		}
+		if _, err := io.ReadFull(rw, contents[header.Offset:end]); err != nil {
+			break
+		}
+		written += int64(header.Length)
+	}
+	s.finishTask(task, "VDI_IO_ERROR", "Device I/O errors")
+}
+
+// finishImport sets what the VDI holds and the space it takes, unless it is
+// gone by now.
+func (s *Simulator) finishImport(task, ref string, vdi *object, contents []byte, used int64) {
+	s.mu.Lock()
+	exists := s.objects[ref] == vdi
+	if exists {
+		vdi.contents = contents
+		vdi.fields["physical_utilisation"] = json.Number(strconv.FormatInt(used, 10))
+	}
+	s.mu.Unlock()
+	if !exists {
 		s.finishTask(task, "VDI_IO_ERROR", "Device I/O errors")
 		return
 	}
-	vdi.contents = contents
-	s.mu.Unlock()
 	s.finishTask(task)
 }
 
