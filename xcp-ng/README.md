@@ -45,8 +45,11 @@ plakar pkg add ./xcp-ng_v0.0.1_*.ptar
 
 ## Restore
 
-Restores a backup to a new VM, on any pool: it does not need to know the
-original.
+A backup can be restored to a new VM, or onto the VM it is from.
+
+### To a new VM
+
+On any pool: it does not need to know the original.
 
 ```sh
 plakar destination add dr xcp-ng-instance://spawn xapi_url=https://pool-master xapi_username=root xapi_password=...
@@ -61,13 +64,63 @@ Interrupting plakar 1.1.8 kills the restore before it can clean up: no VM is
 created, but the disks written so far stay on the SR, with `plakar-restore` in
 their `other_config`. Remove them by hand.
 
+### Onto the existing VM
+
+Replaces the disks of the VM, which must be halted. Everything else stays as it
+is now: its UUID, CPUs, memory, NICs and MACs are not taken from the backup.
+
+```sh
+plakar destination add web-01 xcp-ng-instance://<vm-uuid> xapi_url=https://pool-master xapi_username=root xapi_password=...
+plakar at @store restore -to @web-01 <snapshot>:/
+```
+
+The new disks are written to the SRs of the old ones, which need room for both.
+They are swapped in once they are all there, and the VM cannot start meanwhile.
+If anything fails, the VM keeps its old disks and the new ones are removed.
+
+The replaced disks stay on the SR, attached to no VM, and their UUIDs are
+logged. Remove them once the VM is fine, or set `delete_orphan_disks`.
+
+The restore is refused, before anything is written, if:
+
+- the backup is of another VM, or older than `/.disks.json`;
+- the VM is not halted;
+- the VM and the backup do not have disks in the same slots;
+- another VM uses one of the disks.
+
+#### A swap that was cut off
+
+If plakar dies during the swap, the VM may have some of its disks replaced, or
+missing. It then refuses to start, with a message that names `plakar-old-disks`,
+and to be restored again. If it does start, all its disks were replaced already:
+only the last command is left to do. Else put the old disks back, on the pool
+master:
+
+```sh
+xe vm-param-get uuid=<vm> param-name=other-config param-key=plakar-old-disks  # <slot>=<vdi>,...
+xe vbd-list vm-uuid=<vm> type=Disk params=uuid,userdevice,vdi-uuid
+# For each slot that does not have its old disk:
+xe vbd-destroy uuid=<vbd>                                                     # if there is one
+xe vbd-create vm-uuid=<vm> vdi-uuid=<vdi> device=<slot> type=Disk mode=RW bootable=<true for the boot disk>
+# Then let the VM start again:
+xe vm-param-remove uuid=<vm> param-name=blocked-operations param-key=start
+xe vm-param-remove uuid=<vm> param-name=blocked-operations param-key=start_on
+xe vm-param-remove uuid=<vm> param-name=other-config param-key=plakar-old-disks
+```
+
+This does not set the I/O priority of the disks again, if they had one.
+
+The new disks have `plakar-restore` in their `other_config`: remove those that no
+VM uses. So do disks from an earlier restore that was itself replaced.
+
 ### Configuration
 
 | Key | Description |
 |-----|-------------|
-| `location` | `xcp-ng-instance://spawn` for a new VM. Restoring onto an existing one is not implemented yet |
+| `location` | `xcp-ng-instance://spawn` for a new VM, or `xcp-ng-instance://<vm-uuid>` for an existing one |
 | `xapi_url` | URL of the pool master, e.g. `https://xcp.example.com` |
 | `xapi_username`, `xapi_password` | XAPI credentials |
+| `delete_orphan_disks` | Existing VM only: remove the replaced disks once the restore is done (default `false`) |
 | `sr_uuid` | SR for the disks; the pool's default SR if not set |
 | `vm_name` | Name of the new VM; the original's name if not set |
 | `start_vm` | Start the VM once it is restored (default `false`). Refused if a running VM of the pool has one of its MACs on the same network |
@@ -77,6 +130,9 @@ their `other_config`. Remove them by hand.
 | `restore_mac_address` | Keep the MACs of the original (default `true`). With `false`, XCP-ng generates new ones: the guest may then see new NICs, and lose settings, DHCP leases or licences tied to the MAC |
 | `tls_insecure_no_verify` | Disable TLS certificate verification (default `false`); for testing only |
 | `insecure` | Allow an `http://` `xapi_url`, which sends the password in cleartext (default `false`); for testing only |
+
+`sr_uuid`, `vm_name`, `start_vm` and the NIC and network options are for a new VM
+only.
 
 To rehearse a recovery next to production, on a network without a physical
 interface:
@@ -88,8 +144,11 @@ plakar at @store restore -to @dr -o network_recovery_uuid=<uuid> -o vm_name=web-
 ### Limits
 
 - Disks take their full size on the SR, even a thin provisioned one.
-- A VM with a virtual TPM is refused: the TPM is not part of the backup.
-- CD drives, GPUs and PCI devices are not recreated.
+- A VM with a virtual TPM cannot be restored to a new VM: the TPM is not part of
+  the backup.
+- CD drives, GPUs and PCI devices are not recreated on a new VM.
+- Onto an existing VM, disks keep their name, but not their description, tags or
+  changed block tracking.
 
 ## Trademarks
 
