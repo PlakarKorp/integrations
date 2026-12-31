@@ -73,6 +73,8 @@ var methods = map[string]method{
 	"VM.destroy":                  {arity: 1, fn: (*Simulator).vmDestroy},
 	"VM.create":                   {arity: 1, fn: (*Simulator).vmCreate},
 	"VM.start":                    {arity: 3, fn: (*Simulator).vmStart},
+	"VM.clean_shutdown":           {arity: 1, fn: vmShutdown("clean_shutdown")},
+	"VM.hard_shutdown":            {arity: 1, fn: vmShutdown("hard_shutdown")},
 	"VM.set_bios_strings":         {arity: 2, fn: (*Simulator).vmSetBIOSStrings},
 	"VBD.create":                  {arity: 1, fn: (*Simulator).vbdCreate},
 	"VBD.destroy":                 {arity: 1, fn: (*Simulator).vbdDestroy},
@@ -81,6 +83,7 @@ var methods = map[string]method{
 	"VDI.create":                  {arity: 1, fn: (*Simulator).vdiCreate},
 	"VDI.destroy":                 {arity: 1, fn: (*Simulator).vdiDestroy},
 	"task.create":                 {arity: 2, fn: (*Simulator).taskCreate},
+	"task.cancel":                 {arity: 1, fn: (*Simulator).taskCancel},
 	"task.destroy":                {arity: 1, fn: (*Simulator).taskDestroy},
 }
 
@@ -148,6 +151,9 @@ func (s *Simulator) serveRPC(w http.ResponseWriter, r *http.Request) {
 // call checks the method, its params and the session, then runs the
 // interceptors and the method.
 func (s *Simulator) call(name string, params []any) (any, error) {
+	if name, ok := strings.CutPrefix(name, "Async."); ok {
+		return s.callAsync(name, params)
+	}
 	m, known := lookup(name)
 
 	var session string
@@ -199,6 +205,32 @@ func (s *Simulator) call(name string, params []any) (any, error) {
 		h = func(args []any) (any, error) { return ic(args, next) }
 	}
 	return h(args)
+}
+
+// callAsync runs the method in the background, interceptors included, and
+// returns the task that tells how it went.
+func (s *Simulator) callAsync(name string, params []any) (any, error) {
+	var session string
+	if len(params) > 0 {
+		session, _ = params[0].(string)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.sessions[session] {
+		return nil, Error{"SESSION_INVALID", session}
+	}
+	task, err := s.taskCreate(session, []any{"Async." + name, ""})
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		var desc Error
+		if _, err := s.call(name, params); err != nil && !errors.As(err, &desc) {
+			desc = Error{"INTERNAL_ERROR", err.Error()}
+		}
+		s.finishTask(task.(string), desc...)
+	}()
+	return task, nil
 }
 
 // rpcError encodes err as XAPI does over JSON-RPC: the code in message,

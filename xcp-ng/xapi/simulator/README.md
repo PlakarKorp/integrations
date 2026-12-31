@@ -89,6 +89,9 @@ intercepted too, to stub it until it lands.
 | `VDI.create` | an empty disk of `virtual_size`, not rounded up as an SR may do. `HANDLE_INVALID` on an unknown SR |
 | `VDI.destroy` | removes the VDI and its VBDs. `VDI_IN_USE` if one is attached |
 | `GET /export_raw_vdi` | `vdi` by uuid or ref, `format=raw`; contents then zeros up to `virtual_size`, without `Content-Length`. 401 bad session, 404 other format, 500 unknown VDI |
+| `VM.clean_shutdown`, `VM.hard_shutdown` | halt a running VM. `VM_BAD_POWER_STATE` otherwise, `OPERATION_BLOCKED` as for `start`. To play a guest that cannot be asked, as seen on XCP-ng 8.3: `Fail` with `VM_LACKS_FEATURE` |
+| `Async.*` | any method, in the background, with a task for its outcome. Interceptors are those of the method: one that waits keeps the task pending |
+| `task.cancel` | marks a pending task as cancelled, the call behind it goes on |
 | `task.create`, `task.destroy` | a pending task for a transfer to finish. `task.destroy` leaves a pending task in place and still succeeds, from the XAPI source |
 | `PUT /import_raw_vdi` | writes the body to `vdi`. Answers 200 before reading it; the outcome is in the task named by `task_id`. A body smaller than the disk succeeds, a larger one fails with `VDI_IO_ERROR`. 302 to a host with the SR if this one has none, 401 bad session, 404 chunked, 500 unknown VDI. As seen on XCP-ng 8.3, except the redirect, which is from the XAPI source |
 | `GET /export_metadata` | `uuid` of a VM; a tar holding `ova.xml` (XML-RPC) with the VM, its snapshots unless `export_snapshots=false`, their VBDs, VDIs and SRs. Objects keep their refs as ids, VIFs are left out. 401 bad session, 500 unknown VM. Not captured from a real pool yet |
@@ -127,6 +130,4 @@ of it is cut short (`VDI.destroy` answers `VDI_IN_USE` meanwhile).
 
 ## Next
 
-- `Async.*` and tasks, with a way to hold a task pending, when `xenapi` moves
-  long calls to `Async`.
 - Restore in place: VM setters.

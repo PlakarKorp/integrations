@@ -109,10 +109,8 @@ func (s *Simulator) vmStart(_ string, params []any) (any, error) {
 	if state := vm.str("power_state"); state != "Halted" {
 		return nil, Error{"VM_BAD_POWER_STATE", ref, "halted", strings.ToLower(state)}
 	}
-	if blocked, ok := vm.fields["blocked_operations"].(map[string]any); ok {
-		if reason, ok := blocked["start"].(string); ok {
-			return nil, Error{"OPERATION_BLOCKED", ref, reason}
-		}
+	if err := checkBlocked(vm, ref, "start"); err != nil {
+		return nil, err
 	}
 	vm.fields["power_state"] = "Running"
 	vm.fields["resident_on"] = s.Master.Ref
@@ -120,6 +118,42 @@ func (s *Simulator) vmStart(_ string, params []any) (any, error) {
 		s.objects[device].fields["currently_attached"] = true
 	}
 	return "", nil
+}
+
+// vmShutdown halts a running VM: its guest always complies.
+func vmShutdown(operation string) func(*Simulator, string, []any) (any, error) {
+	return func(s *Simulator, _ string, params []any) (any, error) {
+		ref, err := stringParam(params, 0)
+		if err != nil {
+			return nil, err
+		}
+		vm, err := s.get("VM", ref)
+		if err != nil {
+			return nil, err
+		}
+		if state := vm.str("power_state"); state != "Running" {
+			return nil, Error{"VM_BAD_POWER_STATE", ref, "running", strings.ToLower(state)}
+		}
+		if err := checkBlocked(vm, ref, operation); err != nil {
+			return nil, err
+		}
+		vm.fields["power_state"] = "Halted"
+		vm.fields["resident_on"] = "OpaqueRef:NULL"
+		for _, device := range slices.Concat(vm.refs("VBDs"), vm.refs("VIFs")) {
+			s.objects[device].fields["currently_attached"] = false
+		}
+		return "", nil
+	}
+}
+
+// checkBlocked fails if the VM's blocked_operations has the operation.
+func checkBlocked(vm *object, ref, operation string) error {
+	if blocked, ok := vm.fields["blocked_operations"].(map[string]any); ok {
+		if reason, ok := blocked[operation].(string); ok {
+			return Error{"OPERATION_BLOCKED", ref, reason}
+		}
+	}
+	return nil
 }
 
 // vmDestroy removes the VM, its VBDs and its VIFs. VDIs stay: XAPI leaves
@@ -248,6 +282,23 @@ func (s *Simulator) taskCreate(_ string, params []any) (any, error) {
 		return nil, err
 	}
 	return s.add("task", fields), nil
+}
+
+// taskCancel marks a pending task as cancelled. Unlike XAPI, it does so at
+// once, and the call behind the task goes on.
+func (s *Simulator) taskCancel(_ string, params []any) (any, error) {
+	ref, err := stringParam(params, 0)
+	if err != nil {
+		return nil, err
+	}
+	task, err := s.get("task", ref)
+	if err != nil {
+		return nil, err
+	}
+	if task.str("status") == "pending" {
+		task.fields["status"] = "cancelled"
+	}
+	return "", nil
 }
 
 // taskDestroy removes the task once it is finished. As XAPI does, it leaves

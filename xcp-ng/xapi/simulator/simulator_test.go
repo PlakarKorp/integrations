@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi"
 	"github.com/PlakarKorp/integrations/xcp-ng/xapi/simulator"
@@ -447,6 +448,64 @@ func TestImportRawVDI(t *testing.T) {
 			require.Equal(t, tc.task == "pending", sim.Exists(task))
 		})
 	}
+}
+
+func TestVMShutdown(t *testing.T) {
+	for _, method := range []string{"VM.clean_shutdown", "VM.hard_shutdown"} {
+		sim := simulator.New(t)
+		session := login(t, sim)
+		vm := sim.AddVM(simulator.VM{Disks: []simulator.Disk{{}}, Record: map[string]any{"power_state": "Halted"}})
+
+		_, failure := call(t, sim, method, session, vm.Ref)
+		assert.Equal(t, []string{"VM_BAD_POWER_STATE", vm.Ref, "running", "halted"}, failure)
+
+		result[string](t, sim, "VM.start", session, vm.Ref, false, false)
+		require.Equal(t, true, sim.Record(vm.Disks[0].VBD.Ref)["currently_attached"])
+		_, operation, _ := strings.Cut(method, ".")
+		result[string](t, sim, "VM.add_to_blocked_operations", session, vm.Ref, operation, "busy")
+		_, failure = call(t, sim, method, session, vm.Ref)
+		assert.Equal(t, []string{"OPERATION_BLOCKED", vm.Ref, "busy"}, failure)
+
+		result[string](t, sim, "VM.remove_from_blocked_operations", session, vm.Ref, operation)
+		result[string](t, sim, method, session, vm.Ref)
+		assert.Equal(t, "Halted", sim.Record(vm.Ref)["power_state"])
+		assert.Equal(t, false, sim.Record(vm.Disks[0].VBD.Ref)["currently_attached"])
+	}
+}
+
+func TestAsync(t *testing.T) {
+	sim := simulator.New(t)
+	session := login(t, sim)
+	vm := sim.AddVM(simulator.VM{Record: map[string]any{"power_state": "Halted"}})
+	status := func(task string) any { return sim.Record(task)["status"] }
+	finished := func(task string) func() bool { return func() bool { return status(task) != "pending" } }
+
+	task := result[string](t, sim, "Async.VM.start", session, vm.Ref, false, false)
+	require.Eventually(t, finished(task), time.Second, time.Millisecond)
+	assert.Equal(t, "success", status(task))
+	assert.Equal(t, "Running", sim.Record(vm.Ref)["power_state"])
+
+	task = result[string](t, sim, "Async.VM.start", session, vm.Ref, false, false)
+	require.Eventually(t, finished(task), time.Second, time.Millisecond)
+	assert.Equal(t, "failure", status(task))
+	assert.Equal(t, []any{"VM_BAD_POWER_STATE", vm.Ref, "halted", "running"}, sim.Record(task)["error_info"])
+
+	held, done := make(chan struct{}), make(chan struct{})
+	sim.Intercept("VM.clean_shutdown", func(params []any, next simulator.Handler) (any, error) {
+		defer close(done)
+		<-held
+		return next(params)
+	})
+	task = result[string](t, sim, "Async.VM.clean_shutdown", session, vm.Ref)
+	assert.Equal(t, "pending", status(task))
+	result[string](t, sim, "task.cancel", session, task)
+	assert.Equal(t, "cancelled", status(task))
+	close(held)
+	<-done
+	assert.Equal(t, "cancelled", status(task))
+
+	_, failure := call(t, sim, "Async.VM.start", "OpaqueRef:nope", vm.Ref, false, false)
+	assert.Equal(t, []string{"SESSION_INVALID", "OpaqueRef:nope"}, failure)
 }
 
 func TestImportRawVDIInChunks(t *testing.T) {
