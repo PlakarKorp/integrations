@@ -50,8 +50,8 @@
     },
     "ssl_mode": {
       "type": "string",
-      "enum": ["disabled", "preferred", "required", "verify_ca", "verify_identity"],
-      "description": "SSL/TLS mode for the connection (--ssl-mode). Default: not set (server decides)."
+      "enum": ["disabled", "preferred", "verify_identity"],
+      "description": "Omit for client defaults. preferred permits plaintext fallback. verify_identity requires ssl_ca or ssl_ca_data."
     },
     "ssl_cert": {
       "type": "string",

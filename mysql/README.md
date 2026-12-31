@@ -143,7 +143,7 @@ corresponding URI component when both are provided.
 | `no_create_info`     | boolean | `false`  | Dump data only, no DDL (`--no-create-info`) |
 | `no_tablespaces`     | boolean | `true`   | Suppress tablespace statements (`--no-tablespaces`) |
 | `hex_blob`           | boolean | `false`  | Encode BINARY/BLOB columns as hex (`--hex-blob`) |
-| `ssl_mode`           | string  | —        | TLS mode: `disabled`, `preferred`, `required`, `verify_ca`, `verify_identity` |
+| `ssl_mode`           | string  | —        | [TLS mode](#ssltls-configuration) (depends on the client) |
 | `ssl_cert`           | string  | —        | Path to client SSL certificate (PEM) |
 | `ssl_cert_data`      | string  | —        | Inline PEM content of the client SSL certificate. Alternative to `ssl_cert` |
 | `ssl_key`            | string  | —        | Path to client SSL private key (PEM) |
@@ -386,6 +386,15 @@ users, do one of:
 For very large databases, consider running the backup from a read replica to avoid impacting the primary.
 
 ## SSL/TLS Configuration
+
+Omit `ssl_mode` to keep client defaults. MySQL accepts `disabled`, `preferred`,
+`required`, `verify_ca` and `verify_identity`. MariaDB accepts only:
+
+- `disabled` turns off TLS even when certificate options are set.
+- `preferred` requests TLS without verifying the server and permits plaintext fallback.
+- `verify_identity` verifies the server certificate and hostname and requires
+  `ssl_ca` or `ssl_ca_data`. MariaDB clients cannot reproduce the separate
+  `required` and `verify_ca` policies.
 
 ```sh
 # MySQL

@@ -27,3 +27,23 @@ func TestNewAcceptsOrdinaryDatabase(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "my_app", imp.Database)
 }
+
+func TestMariaDBInlineCA(t *testing.T) {
+	for _, mode := range []string{"required", "verify_identity"} {
+		conn, err := mysqlconn.ParseConnConfig(false, map[string]string{"ssl_mode": mode, "ssl_ca_data": "ca"})
+		require.NoError(t, err)
+		t.Cleanup(conn.Cleanup)
+		require.FileExists(t, conn.SSLCA)
+		conn.ExpectedFlavor = "mariadb"
+		imp, err := New("mysql+mariadb", conn, nil)
+		if mode == "required" {
+			require.ErrorContains(t, err, "not supported for MariaDB")
+			require.NotContains(t, err.Error(), "preferred")
+		} else {
+			require.NoError(t, err)
+			require.FileExists(t, conn.SSLCA)
+			require.NoError(t, imp.Close(t.Context()))
+		}
+		require.NoFileExists(t, conn.SSLCA)
+	}
+}

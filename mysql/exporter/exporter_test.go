@@ -56,3 +56,30 @@ func TestRestoreSQLAcceptsOrdinaryRecordName(t *testing.T) {
 	require.Error(t, err, "want the missing-binary error")
 	require.NotContains(t, err.Error(), "invalid database name")
 }
+
+func TestNewMariaDBSSLMode(t *testing.T) {
+	conn, err := mysqlconn.ParseConnConfig(false, map[string]string{"ssl_mode": "verify_ca", "ssl_cert_data": "cert"})
+	require.NoError(t, err)
+	t.Cleanup(conn.Cleanup)
+	require.FileExists(t, conn.SSLCert)
+	_, err = New("mysql+mariadb", conn, nil, "mariadb")
+	require.ErrorContains(t, err, "not supported for MariaDB")
+	require.NoFileExists(t, conn.SSLCert)
+
+	_, err = New("mysql+mariadb", mysqlconn.ConnConfig{ExpectedFlavor: "mysql"}, nil, "mariadb")
+	require.ErrorContains(t, err, "conflicting database flavors")
+}
+
+func TestMariaDBExporterInlineCA(t *testing.T) {
+	conn, err := mysqlconn.ParseConnConfig(false, map[string]string{"ssl_mode": "verify_identity", "ssl_ca_data": "ca"})
+	require.NoError(t, err)
+	t.Cleanup(conn.Cleanup)
+	require.FileExists(t, conn.SSLCA)
+
+	exp, err := New("mysql+mariadb", conn, nil, "mariadb")
+	require.NoError(t, err)
+	require.Contains(t, exp.conn.Args(), "--ssl-verify-server-cert")
+	require.FileExists(t, conn.SSLCA)
+	require.NoError(t, exp.Close(t.Context()))
+	require.NoFileExists(t, conn.SSLCA)
+}
