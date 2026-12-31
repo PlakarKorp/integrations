@@ -15,8 +15,7 @@ import (
 
 // A task is normally finished by the time its transfer is.
 const (
-	taskPollInterval = 500 * time.Millisecond
-	taskTimeout      = time.Minute
+	taskTimeout = time.Minute
 	// abortTimeout is how long XAPI gets to notice an upload was cut short.
 	abortTimeout = 10 * time.Second
 )
@@ -178,20 +177,7 @@ func (h *HTTP) put(ctx context.Context, host, path string, query url.Values, siz
 func (h *HTTP) waitTask(ctx context.Context, task xenapi.TaskRef) error {
 	ctx, cancel := context.WithTimeout(ctx, taskTimeout)
 	defer cancel()
-	for {
-		record, err := h.api.Task.GetRecord(ctx, task)
-		if err != nil {
-			return fmt.Errorf("get task: %w", err)
-		}
-		if record.Finished() {
-			return record.Err()
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for task: %w", ctx.Err())
-		case <-time.After(taskPollInterval):
-		}
-	}
+	return h.api.Task.Wait(ctx, task)
 }
 
 // uploadBody hands the first remaining bytes of r to the HTTP transport,
