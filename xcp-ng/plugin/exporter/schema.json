@@ -8,12 +8,22 @@
     "location": {
       "type": "string",
       "pattern": "^xcp-ng-instance://(spawn|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
-      "description": "xcp-ng-instance://spawn to restore to a new VM, or xcp-ng-instance://<vm-uuid> to replace the disks of that VM, which must be halted"
+      "description": "xcp-ng-instance://spawn to restore to a new VM, or xcp-ng-instance://<vm-uuid> to replace the disks of that VM, which must be halted unless shutdown_vm is set"
     },
     "delete_orphan_disks": {
       "type": "boolean",
       "default": false,
       "description": "Remove the disks that a restore onto an existing VM replaced, once it is done; they are kept if false"
+    },
+    "shutdown_vm": {
+      "type": "boolean",
+      "default": false,
+      "description": "Shut down an existing VM that is running, once the new disks are written; the restore is refused if false"
+    },
+    "force_shutdown": {
+      "type": "boolean",
+      "default": false,
+      "description": "With shutdown_vm, cut the power of a VM whose guest does not shut down; the restore fails if false"
     },
     "sr_uuid": {
       "type": "string",
@@ -43,7 +53,7 @@
     "start_vm": {
       "type": "boolean",
       "default": false,
-      "description": "Start a new VM once it is restored; refused if a running VM on one of its networks has the same MAC"
+      "description": "Start the VM once it is restored; for a new VM, refused if a running VM on one of its networks has the same MAC"
     },
     "network_adapter_restore_mode": {
       "type": "string",

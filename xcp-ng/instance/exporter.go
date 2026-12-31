@@ -22,6 +22,8 @@ type Exporter struct {
 	spawn  SpawnOptions
 	// deleteOrphans removes the disks a restore onto a VM replaced.
 	deleteOrphans bool
+	shutdown      bool
+	forceShutdown bool
 
 	// Close cancels a running Export through stop, and waits for it.
 	closing context.Context
@@ -53,6 +55,17 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 	if err != nil {
 		return nil, err
 	}
+	shutdown, err := boolParam(config, shutdownParam)
+	if err != nil {
+		return nil, err
+	}
+	forceShutdown, err := boolParam(config, forceParam)
+	if err != nil {
+		return nil, err
+	}
+	if forceShutdown && !shutdown {
+		return nil, fmt.Errorf("%s is meaningless without %s", forceParam, shutdownParam)
+	}
 	cfg, err := ParseConfig(config)
 	if err != nil {
 		return nil, err
@@ -74,6 +87,8 @@ func NewExporter(ctx context.Context, opts *integration.Options, name string, co
 		spawn:  spawnOpts,
 
 		deleteOrphans: deleteOrphans,
+		shutdown:      shutdown,
+		forceShutdown: forceShutdown,
 
 		closing: closing,
 		stop:    stop,
@@ -115,7 +130,10 @@ func (exp *Exporter) Export(ctx context.Context, _ map[string]string, records <-
 		s := &spawn{api: exp.api, transfer: xfer, opts: exp.spawn}
 		return s.run(ctx, records, results)
 	}
-	p := &inPlace{api: exp.api, transfer: xfer, vmUUID: exp.vmUUID, deleteOrphans: exp.deleteOrphans}
+	p := &inPlace{
+		api: exp.api, transfer: xfer, vmUUID: exp.vmUUID,
+		deleteOrphans: exp.deleteOrphans, shutdown: exp.shutdown, forceShutdown: exp.forceShutdown, start: exp.spawn.StartVM,
+	}
 	return p.run(ctx, records, results)
 }
 
